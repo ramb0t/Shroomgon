@@ -5,155 +5,139 @@ EMF 2024/2026 badge (ESP32-S3). Drives **7× SK6812** addressable LEDs and store
 itself on an **ST M24C64** 8 KB I²C EEPROM (LittleFS). Auto-runs when the badge
 detects the board on insertion.
 
-Built and verified against `emfcamp/badge-2024-software` @ `2775c86` (branch `main`).
+Built and verified against `emfcamp/badge-2024-software` @ `2775c86` (branch `main`),
+running on a badge with MicroPython `.mpy` bytecode **v6.3**.
 
 ## Files
 
 | File | Purpose |
 |------|---------|
-| `app.py` | The hexpansion app — **this is what gets flashed** to the EEPROM. |
+| `app.py` | The app source (source of truth). |
+| `app.mpy` | Compiled bytecode — **this is what gets flashed** to the EEPROM. |
 | `prepare_shroomgon.py` | Runs *on the badge* to write the header + format LittleFS. |
 | `test_shroomgon.py` | Standalone CPython test of the gamma / power-clamp / animation maths. |
 
 ## What it does
 
-- **Auto-launch**: on insertion the badge OS mounts the EEPROM, imports `app`,
+- **Auto-launch**: on insertion the badge OS mounts the EEPROM, imports the app,
   reads `__app_export__`, constructs it with the `HexpansionConfig`, and starts it.
-  The app then emits `RequestForegroundPushEvent` (from its first background tick,
-  after it's registered with the scheduler) so it pops to the screen automatically.
-- **3 effects** cycled with the **CONFIRM** button: slow moon-phase sweep,
-  cool-white "moonlight" breathing, subtle twinkle. Gamma-corrected soft palette.
-- A matching **moon phase** is drawn on the badge screen (ctx API). The on-screen
-  phase advances on its own timeline; the LED "moon-phase" effect is an independent
-  glowing sweep around the ring (not locked to the screen phase).
-- **CANCEL** blanks the LEDs and drops the app to the background.
-- **Power clamp (safety)**: estimates ~20 mA per fully-lit channel and scales the
-  whole frame so worst case stays **under 450 mA** regardless of effect or
-  brightness. RGB full white = 420 mA; RGBW full white would be 560 mA and is
-  clamped to ~448 mA. Verified in `test_shroomgon.py`.
-- **Never hangs**: `update`/`draw`/LED writes are guarded; launched from the app
-  menu with no board inserted it degrades to **screen-only** mode.
+  The app emits `RequestForegroundPushEvent` (from its first background tick, after
+  it's registered with the scheduler) so it pops to the screen automatically.
+- **3 effects** (moon-phase sweep, moonlight breathing, twinkle), gamma-corrected
+  soft cool-white palette. A matching moon phase is drawn on the screen.
+- **LEDs run in `background_task`** — the light show keeps going even after you exit
+  the screen; only a real unplug/stop (`deinit`) blanks them.
+- **Power clamp (safety)**: ~20 mA per fully-lit channel, scaled so worst case stays
+  **under 450 mA**. RGB full white = 420 mA; RGBW = 560 mA → clamped ~448 mA.
+- **Never hangs**: update/draw/LED writes guarded; degrades to screen-only if no
+  board is found.
+
+## Controls (on-screen hints around the moon)
+
+| Button | Action | Hint position |
+|--------|--------|---------------|
+| **CONFIRM** | Next effect | 4 o'clock (shows next mode name) |
+| **CANCEL** | Exit to menu (LEDs keep running) | 10 o'clock (`EXIT`) |
+| **UP** | Install app onto the badge (`/apps/Shroomgon`) | bottom (`UP: Install`) |
+
+## Install / relaunch / reconnect
+
+- **Install (UP button)** copies the app off the hexpansion into `/apps/Shroomgon`,
+  so it appears in the badge launcher menu and survives without the EEPROM.
+- **Port auto-detect**: launched from the menu (no `HexpansionConfig` passed), the app
+  scans I²C ports 1–6 for its own EEPROM (VID `0xCA75` / PID `0x534D`) and builds the
+  config itself — so **the LEDs still work from a menu launch** while the board is
+  plugged in. No board → graceful screen-only.
+- **Reconnect (no duplicates)**: if a Shroomgon is already running (e.g. the
+  auto-launched instance still animating in the background), a new launch detects it
+  via `scheduler.apps`, re-foregrounds that instance, and stops the new copy. This is
+  the on-badge way to **relaunch without unplugging** — just pick it from the menu.
 
 ## Which ports
 
-Works in **any hexpansion port (1–6)**. No ADC or special pin needed — just the
-one high-speed pin routed to the LED DIN and the I²C EEPROM at `0x50`. The DIN pin
-is taken from `config.pin[LED_PIN_INDEX]`; see below to match your routing.
+Works in **any hexpansion port (1–6)**. No ADC needed — one high-speed pin to LED DIN
+and the I²C EEPROM at `0x50`. DIN pin comes from `config.pin[LED_PIN_INDEX]`.
 
-## Size / EEPROM fit
+## Building `app.mpy`
 
-The M24C64 is 8 KB. After the 32-byte header page, LittleFS (512-byte blocks) leaves
-a hard ceiling of **~6.5 KB for a single file**. `app.py` is **6.4 KB with all
-features** and fits with ~150 bytes to spare — flashed as plain `.py`, so it works
-on *any* badge OS version. ("Well under 6 KB" wasn't achievable with the full
-feature set; 6.4 KB is the honest floor for the moon screen + 3 effects + clamp.)
+The M24C64 (8 KB, 512-byte LittleFS blocks) leaves ~6.5 KB for one file; the full app
+is larger, so it ships as compiled bytecode (~4.4 KB, fits with ~2.5 KB free).
 
-> **Optional `.mpy`**: if you want more headroom (e.g. to add features), compile
-> with `mpy-cross app.py` → `app.mpy` (~3.4 KB) and flash that instead. The loader
-> imports `.mpy` transparently. **Caveat:** `.mpy` bytecode is version-locked to the
-> badge's MicroPython — a mismatch makes auto-launch fail silently. Match it: on the
-> badge REPL run `import sys; print(sys.version, sys.implementation._mpy)`, then
-> `pip install mpy-cross==<that-version>`. Plain `app.py` avoids this entirely and
-> is the recommended path.
+`.mpy` bytecode is version-locked to the badge's MicroPython. This badge is **mpy
+v6.3**; the compiled file tags no v6.1+ features (header `4D 06 00`) so it loads on any
+v6 runtime. Confirm your badge's version and build a match:
+
+```bash
+# on the badge REPL:  import sys; print(sys.version); print(sys.implementation._mpy)
+#   _mpy low byte = mpy version (6); low 2 bits of the next byte = sub-version.
+pip install mpy-cross                 # or ==<matching MicroPython version>
+python3 -m mpy_cross app.py           # -> app.mpy  (pure bytecode, no -march)
+```
 
 ## Flashing procedure (mpremote)
 
-Plug the Shroomgon into a badge slot and connect over USB. **Set `PORT` at the top
-of `prepare_shroomgon.py` to the physical slot number (1–6).**
-
-Everything that touches the runtime mount must happen in **one mpremote session**
-(chained with `+`) or a fresh invocation won't see the mount.
+Plug the Shroomgon into a slot, connect over USB. **Set `PORT` at the top of
+`prepare_shroomgon.py` to the physical slot number (1–6).** Adjust `/dev/ttyACM*` to
+your device. Everything touching the runtime mount must be **one mpremote session**
+(chained with `+`).
 
 ```bash
-# Write header + format LittleFS + mount at /eeprom, copy the app, list it,
-# then unmount cleanly — all in ONE session so the mount stays live:
-mpremote run prepare_shroomgon.py \
-  + fs cp app.py :/eeprom/app.py \
+mpremote connect /dev/ttyACM0 run prepare_shroomgon.py \
+  + fs cp app.mpy :/eeprom/app.mpy \
   + fs ls /eeprom \
   + exec "import vfs; vfs.umount('/eeprom')"
 ```
 
-`prepare_shroomgon.py` prints `Header OK:` with the decoded header **only if the
-checksum validates** (`HexpansionHeader.from_bytes` raises otherwise), and prints
-the EEPROM/partition block counts from the badge tooling. The `fs ls` shows
-`app.py` on the freshly formatted filesystem.
+`prepare_shroomgon.py` prints `Header OK:` (only if the checksum validates) plus the
+partition block counts. `fs ls` shows `app.mpy`. Reformatting each flash keeps a single
+file on the fs (no `.py`/`.mpy` import ambiguity).
 
-> Do **not** `import prepare_shroomgon` for verification — importing re-executes the
-> script and reformats. The snippets below are self-contained instead.
+> If `could not enter raw repl`: the running app holds the REPL. `mpremote connect
+> /dev/ttyACM0 repl`, press Ctrl-C to `>>>`, Ctrl-] to quit, then rerun.
 
 ### Verify the header independently (re-read + checksum)
 
 ```bash
-mpremote exec "
+mpremote connect /dev/ttyACM0 exec "
 from machine import I2C
 from system.hexpansion.util import detect_eeprom_addr, read_hexpansion_header
 i2c = I2C(2)                                   # <-- your PORT
 addr, alen = detect_eeprom_addr(i2c)
-h = read_hexpansion_header(i2c, addr, addr_len=alen)  # raises if checksum bad
-print(h)
+print(read_hexpansion_header(i2c, addr, addr_len=alen))  # raises on bad checksum
 "
 ```
 
 ### Confirm auto-launch (hot re-plug)
 
-Physically unplug and re-plug the hexpansion. On re-insertion the badge shows a
-**"Shroomgon"** notification, mounts the EEPROM at `/hexpansion_<PORT>`, and the app
-pops straight to the screen with the LEDs animating — the end-to-end auto-run path.
-List the OS-mounted filesystem to confirm the file is there:
-
-```bash
-mpremote fs ls /hexpansion_2        # <-- your PORT
-```
+Unplug and re-plug the hexpansion. The badge shows a **"Shroomgon"** notification,
+mounts the EEPROM at `/hexpansion_<PORT>`, and the app pops to the screen with LEDs
+animating. `mpremote connect /dev/ttyACM0 fs ls /hexpansion_2` confirms the file.
 
 ## Configuring for board revisions
 
-Top-of-file constants in `app.py`:
+Top-of-file constants in `app.py` (rebuild `app.mpy` after changing):
 
 | Constant | Meaning |
 |----------|---------|
-| `LED_PIN_INDEX` | Which high-speed pin drives DIN. `0` = HS1 (`config.pin[0]`) … `3` = HS4 (`config.pin[3]`). Change to match your routed pin. |
+| `LED_PIN_INDEX` | Which HS pin drives DIN. `0` = HS1 (`config.pin[0]`) … `3` = HS4. |
 | `NUM_LEDS` | Number of SK6812 (default 7). |
-| `BYTES_PER_PIXEL` | `3` for RGB SK6812, `4` for RGBW (drives the dedicated white channel). |
-| `MAX_BRIGHTNESS` | 0..1 soft cap, applied before the power clamp. |
-| `POWER_BUDGET_MA` / `MA_PER_CHANNEL` | Power-clamp budget and per-channel estimate. Leave unless you know the rail can take more. |
+| `BYTES_PER_PIXEL` | `3` = RGB SK6812, `4` = RGBW (drives the W channel). |
+| `MAX_BRIGHTNESS` | 0..1 soft cap, before the power clamp. |
+| `POWER_BUDGET_MA` / `MA_PER_CHANNEL` | Power-clamp budget / per-channel estimate. |
+| `VID` / `PID` | Must match `prepare_shroomgon.py` (used by port auto-detect). |
 
-> This board routes DIN to **HS1 = pin 12**, so `LED_PIN_INDEX = 0`. If a revision
-> moves DIN to a different high-speed pin, update the index accordingly.
+> This board routes DIN to **HS1 = pin 12** → `LED_PIN_INDEX = 0`. If a revision moves
+> DIN to another high-speed pin, update the index.
 
-**Tuning brightness:** the gamma + `MAX_BRIGHTNESS = 0.55` combination is deliberately
-soft — measured peak across all effects is only ~27 mA (vs the 450 mA budget), so
-there's huge headroom. If the moon looks too dim on real LEDs, raise `MAX_BRIGHTNESS`
-freely; the power clamp still enforces the 450 mA ceiling.
+**Tuning brightness:** measured peak across all effects is ~27 mA (vs 450 mA budget) —
+huge headroom. Raise `MAX_BRIGHTNESS` freely if the moon looks dim; the clamp still
+enforces the ceiling.
 
-**RGBW note:** with `BYTES_PER_PIXEL = 4` the app drives the pixel's dedicated W
-channel. SK6812 colour order is handled by the stock `neopixel` module; confirm the
-W channel lands correctly on your specific RGBW strip when you first power it.
+## Updating on an already-provisioned EEPROM
 
-## Updating the app on an already-provisioned EEPROM
-
-The header and filesystem persist — mount the existing partition and overwrite the
-file (no reformat, no `import prepare_shroomgon`). All in one session:
-
-```bash
-mpremote exec "
-import vfs
-from machine import I2C
-from system.hexpansion.util import (detect_eeprom_addr,
-    read_hexpansion_header, get_hexpansion_block_devices)
-i2c = I2C(2)                                   # <-- your PORT
-addr, alen = detect_eeprom_addr(i2c)
-h = read_hexpansion_header(i2c, addr, addr_len=alen)
-_, p = get_hexpansion_block_devices(i2c, h, addr, addr_len=alen)
-try: vfs.umount('/eeprom')
-except OSError: pass
-vfs.mount(p, '/eeprom')
-" \
-  + fs cp app.py :/eeprom/app.py \
-  + exec "import vfs; vfs.umount('/eeprom')"
-```
-
-Then hot re-plug to load the new version. (Simplest alternative: re-run the full
-flashing procedure — it reformats, which is fine for an 8 KB single-file app.)
+Simplest: re-run the flashing procedure (it reformats — fine for a single-file app).
+To overwrite without reformatting, mount the existing partition and `fs cp` in one
+session (see git history / earlier notes).
 
 ## Testing the maths without hardware
 
@@ -161,7 +145,6 @@ flashing procedure — it reformats, which is fine for an 8 KB single-file app.)
 python3 test_shroomgon.py
 ```
 
-The test stubs the badge-only modules, imports the real `app.py`, and checks that
-gamma is monotonic/bounded, **every effect on every frame stays under the 450 mA
-budget**, full white (RGB and RGBW) is clamped correctly, and the brightness cap is
-honoured. All pass before you ever flash hardware.
+Stubs the badge-only modules, imports the real `app.py`, and checks gamma is
+monotonic/bounded, every effect frame stays under the 450 mA budget, full white (RGB
+and RGBW) is clamped, and the brightness cap holds.

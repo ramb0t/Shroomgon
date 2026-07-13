@@ -71,22 +71,34 @@ def eff_twinkle(t, bpp, state):
 import neopixel
 from app import App
 from system.eventbus import eventbus
-from system.scheduler.events import RequestForegroundPushEvent
-from events.input import Buttons, BUTTON_TYPES
+from system.scheduler.events import RequestForegroundPushEvent, RequestStopAppEvent
+from events.input import ButtonDownEvent, BUTTON_TYPES
+from system.hexpansion.config import HexpansionConfig
+
+VID = 0xCA75           # must match prepare_shroomgon.py header
+PID = 0x534D
 
 
 class ShroomgonApp(App):
     def __init__(self, config=None):
         super().__init__()
-        self.config = config
         self.np = None
         self.effect = 0
         self.t = 0.0
         self.phase = 0.0
         self.twinkle_state = [0.0] * NUM_LEDS
         self._pushed = False
-        self._was_foreground = False
-        self.buttons = Buttons(self)
+        self._msg = ""
+        # If a Shroomgon is already running, this launch just reconnects to it.
+        self._reconnect = self._existing()
+        if self._reconnect is not None:
+            return
+        # Launched from the menu (config=None) but the board may still be
+        # plugged in - find our own port so the LEDs work there too.
+        if config is None:
+            config = self._find_config()
+        self.config = config
+        eventbus.on(ButtonDownEvent, self._on_button, self)
         if config is not None:
             try:
                 self.np = neopixel.NeoPixel(
@@ -95,6 +107,30 @@ class ShroomgonApp(App):
             except Exception as e:
                 print("shroom led init:", e)
                 self.np = None
+
+    def _existing(self):
+        from system.scheduler import scheduler
+        for a in scheduler.apps:
+            if a is not self and type(a).__name__ == "ShroomgonApp":
+                return a
+        return None
+
+    def _find_config(self):
+        from machine import I2C
+        from system.hexpansion.util import (detect_eeprom_addr,
+                                             read_hexpansion_header)
+        for port in range(1, 7):
+            try:
+                i2c = I2C(port)
+                addr, alen = detect_eeprom_addr(i2c)
+                if addr is None:
+                    continue
+                h = read_hexpansion_header(i2c, addr, addr_len=alen)
+                if h and h.vid == VID and h.pid == PID:
+                    return HexpansionConfig(port)
+            except Exception:
+                pass
+        return None
 
     def _all_off(self):
         if self.np is None: return
@@ -118,40 +154,63 @@ class ShroomgonApp(App):
         self.np.write()
 
     async def background_task(self):
-        # push to fg only after RequestStartAppEvent registered us
+        # Duplicate launch: hand focus to the running instance and stop self.
+        if self._reconnect is not None:
+            eventbus.emit(RequestForegroundPushEvent(self._reconnect))
+            eventbus.emit(RequestStopAppEvent(self))
+            return
+        # LEDs + timeline live here, so the show keeps running even when the
+        # app is not focused. push to fg once, after the scheduler has us.
         while True:
             try:
                 if not self._pushed:
                     eventbus.emit(RequestForegroundPushEvent(self))
                     self._pushed = True
-                fg = getattr(self, "_foreground", True)
-                if self._was_foreground and not fg:
-                    self._all_off()            # latch: blank on blur
-                self._was_foreground = fg
-            except Exception:
-                pass
-            await asyncio.sleep(0.1)
+                self.t += 0.05
+                self.phase = (self.phase + 0.0025) % 1.0   # ~20s moon cycle
+                self._render_leds()
+            except Exception as e:
+                print("shroom bg:", e)
+            await asyncio.sleep(0.05)
+
+    def _on_button(self, event):               # edge-triggered, focus-gated
+        if BUTTON_TYPES["CANCEL"] in event.button:
+            self.minimise()                    # exit screen; LEDs keep running
+        elif BUTTON_TYPES["CONFIRM"] in event.button:
+            self.effect = (self.effect + 1) % len(EFFECT_NAMES)
+        elif BUTTON_TYPES["UP"] in event.button:
+            self._install()
+
+    def _install(self):
+        # copy the app off the hexpansion into /apps so it shows in the launcher
+        import os
+        port = self.config.port if self.config else 1
+        try:
+            for d in ("/apps", "/apps/Shroomgon"):
+                try:
+                    os.mkdir(d)
+                except OSError:
+                    pass
+            for name in ("app.mpy", "app.py"):
+                try:
+                    with open("/hexpansion_%d/%s" % (port, name), "rb") as s:
+                        data = s.read()
+                except OSError:
+                    continue
+                with open("/apps/Shroomgon/" + name, "wb") as f:
+                    f.write(data)
+                self._msg = "Installed"
+                return
+            self._msg = "No source"
+        except Exception as e:
+            self._msg = "Install failed"
+            print("shroom install:", e)
 
     def deinit(self):                          # OS calls on unplug/stop
         self._all_off()
 
     def update(self, delta):
-        try:
-            if not getattr(self, "_foreground", True):
-                return False
-            self.t += delta / 1000.0
-            self.phase = (self.phase + delta / 20000.0) % 1.0
-            if self.buttons is not None:
-                if self.buttons.pressed(BUTTON_TYPES["CONFIRM"]):
-                    self.effect = (self.effect + 1) % len(EFFECT_NAMES)
-                if self.buttons.pressed(BUTTON_TYPES["CANCEL"]):
-                    self._all_off()
-                    self.minimise()
-                    return False
-            self._render_leds()
-        except Exception as e:
-            print("shroom update:", e)
-        return True
+        return getattr(self, "_foreground", True)   # redraw only while focused
 
     def draw(self, ctx):
         try:
@@ -159,11 +218,15 @@ class ShroomgonApp(App):
             self._draw_moon(ctx, self.phase)
             ctx.save()
             ctx.text_align = ctx.CENTER
-            ctx.font_size = 22
-            ctx.rgb(0.72, 0.78, 1.0).move_to(0, 100).text("Shroomgon")
             ctx.font_size = 16
             label = EFFECT_NAMES[self.effect] + ("" if self.np else " (no LEDs)")
-            ctx.rgb(0.5, 0.55, 0.7).move_to(0, -100).text(label)
+            ctx.rgb(0.72, 0.78, 1.0).move_to(0, -100).text(label)
+            # button hints: 4 o'clock = next, 10 o'clock = exit, bottom = install
+            ctx.font_size = 13
+            nxt = EFFECT_NAMES[(self.effect + 1) % len(EFFECT_NAMES)]
+            ctx.rgb(0.45, 0.5, 0.62).move_to(78, 52).text(nxt)
+            ctx.rgb(0.62, 0.45, 0.45).move_to(-78, -52).text("EXIT")
+            ctx.rgb(0.45, 0.6, 0.5).move_to(0, 100).text(self._msg or "UP: Install")
             ctx.restore()
         except Exception as e:
             print("shroom draw:", e)

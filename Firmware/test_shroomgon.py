@@ -35,9 +35,13 @@ _stub("app", App=_App)          # badge base-class module (same name as our file
 _stub("system")
 _stub("system.eventbus", eventbus=object())
 _stub("system.scheduler")
-_stub("system.scheduler.events", RequestForegroundPushEvent=object)
+_stub("system.scheduler.events", RequestForegroundPushEvent=object,
+      RequestStopAppEvent=object)
+_stub("system.hexpansion")
+_stub("system.hexpansion.config", HexpansionConfig=object)
 _stub("events")
-_stub("events.input", Buttons=object, BUTTON_TYPES={"CONFIRM": 1, "CANCEL": 2})
+_stub("events.input", ButtonDownEvent=object,
+      BUTTON_TYPES={"CONFIRM": 1, "CANCEL": 2, "UP": 3})
 
 # Our file is also called app.py; load it under a distinct name so its
 # `from app import App` resolves to the stub above, not to itself.
