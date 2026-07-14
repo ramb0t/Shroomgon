@@ -23,8 +23,9 @@ running on a badge with MicroPython `.mpy` bytecode **v6.3**.
   reads `__app_export__`, constructs it with the `HexpansionConfig`, and starts it.
   The app emits `RequestForegroundPushEvent` (from its first background tick, after
   it's registered with the scheduler) so it pops to the screen automatically.
-- **3 effects** (moon-phase sweep, moonlight breathing, twinkle), gamma-corrected
-  soft cool-white palette. A matching moon phase is drawn on the screen.
+- **3 effects** (moon-phase sweep, moonlight breathing, twinkle) × **4 palettes** ×
+  **5 brightness levels**, gamma-corrected. A matching moon phase is drawn on the screen
+  in the current colour.
 - **LEDs run in `background_task`** — the light show keeps going even after you exit
   the screen; only a real unplug/stop (`deinit`) blanks them.
 - **Power clamp (safety)**: ~20 mA per fully-lit channel, scaled so worst case stays
@@ -34,11 +35,23 @@ running on a badge with MicroPython `.mpy` bytecode **v6.3**.
 
 ## Controls (on-screen hints around the moon)
 
+Hexpansion buttons run **A–F clockwise from 12 o'clock**: A=`UP`, B=`RIGHT`, C=`CONFIRM`,
+D=`DOWN`, E=`LEFT`, F=`CANCEL`. Each hint is drawn at its own button.
+
 | Button | Action | Hint position |
 |--------|--------|---------------|
-| **CONFIRM** | Next effect | 4 o'clock (shows next mode name) |
-| **CANCEL** | Exit to menu (LEDs keep running) | 10 o'clock (`EXIT`) |
-| **UP** | Install app onto the badge (`/apps/Shroomgon`) | bottom (`UP: Install`) |
+| **UP** (A) | Install app onto the badge (`/apps/Shroomgon`) | 12 o'clock (`Install`) |
+| **CONFIRM** (C) | Next effect | 4 o'clock (next mode name) |
+| **DOWN** (D) | Brightness, 5 levels, cycles round | 6 o'clock (`Bri n/5`) |
+| **LEFT** (E) | Next colour palette | 8 o'clock (next palette name) |
+| **CANCEL** (F) | Exit to menu (LEDs keep running) | 10 o'clock (`EXIT`) |
+
+**Colours**: Moon (cool white-blue), Amber, Spore (green), Rose. The palette tints the
+on-screen moon too. On RGBW strips (`BYTES_PER_PIXEL = 4`) only Moon drives the W
+channel; the other palettes use RGB with W off.
+
+**Brightness**: `BRIGHT_LEVELS` are linear multipliers of `MAX_BRIGHTNESS`, defaulting to
+the top level. Measured 13 / 27 / 41 / 56 / 70 mA per strip — all far under the clamp.
 
 ## Install / relaunch / reconnect
 
@@ -71,15 +84,15 @@ lifecycle. Unplugging one board blanks only its strip; the others keep animating
 - **One screen**: only the first instance to tick pushes itself to the foreground; the
   rest run LEDs-only. (Best effort — near-simultaneous mounts can stack two moons; press
   EXIT again.)
-- **CONFIRM broadcasts**: changing effect sets it on every peer instance (found via
-  `scheduler.apps`), so all boards switch together. The screen shows `x<N>` when more
-  than one board is running.
+- **Buttons broadcast**: effect, colour and brightness are set on every peer instance
+  (found via `scheduler.apps`), so all boards switch together. The screen shows `x<N>`
+  when more than one board is running.
 - **Reconnect is menu-only**: a launch *with* a config is a real board and always keeps
   its instance; only a menu launch (`config=None`) re-foregrounds a running instance and
   stops itself. This is what keeps board #2 from being mistaken for a duplicate.
 
 Power is clamped **per strip** (450 mA), which matches the per-port 3.3 V rail. Measured
-peak is ~27 mA per strip, so 6 boards are nowhere near any total.
+peak is ~70 mA per strip at full brightness, so 6 boards are nowhere near any total.
 
 Flash each board the same way, with `PORT` in `prepare_shroomgon.py` set to its slot.
 They can share the same VID/PID/`unique_id` — the OS keys mounts by port.
@@ -152,16 +165,18 @@ Top-of-file constants in `app.py` (rebuild `app.mpy` after changing):
 | `LED_PIN_INDEX` | Which HS pin drives DIN. `0` = HS1 (`config.pin[0]`) … `3` = HS4. |
 | `NUM_LEDS` | Number of SK6812 (default 7). |
 | `BYTES_PER_PIXEL` | `3` = RGB SK6812, `4` = RGBW (drives the W channel). |
-| `MAX_BRIGHTNESS` | 0..1 soft cap, before the power clamp. |
+| `MAX_BRIGHTNESS` | 0..1 soft cap, before the power clamp. Applied **after** gamma. |
+| `BRIGHT_LEVELS` | Multipliers of `MAX_BRIGHTNESS` the DOWN button cycles. |
+| `PALETTES` | `(name, (r, g, b))` colours the LEFT button cycles. Index 0 is the moon. |
 | `POWER_BUDGET_MA` / `MA_PER_CHANNEL` | Power-clamp budget / per-channel estimate. |
 | `VID` / `PID` | Must match `prepare_shroomgon.py` (used by port auto-detect). |
 
 > This board routes DIN to **HS1 = pin 12** → `LED_PIN_INDEX = 0`. If a revision moves
 > DIN to another high-speed pin, update the index.
 
-**Tuning brightness:** measured peak across all effects is ~27 mA (vs 450 mA budget) —
-huge headroom. Raise `MAX_BRIGHTNESS` freely if the moon looks dim; the clamp still
-enforces the ceiling.
+**Tuning brightness:** measured peak across all effects and palettes is ~70 mA at level
+5/5 (vs the 450 mA budget) — huge headroom. Raise `MAX_BRIGHTNESS` freely if the top
+level still looks dim; the clamp keeps enforcing the ceiling.
 
 ## Updating on an already-provisioned EEPROM
 

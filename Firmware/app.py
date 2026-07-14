@@ -6,18 +6,24 @@ LED_PIN_INDEX = 0      # DIN: HS1=config.pin[0] .. HS4=config.pin[3]
 NUM_LEDS = 7
 BYTES_PER_PIXEL = 3    # 3=RGB SK6812, 4=RGBW (uses W channel)
 MAX_BRIGHTNESS = 0.55  # 0..1 soft cap, applied before the power clamp
+BRIGHT_LEVELS = (0.2, 0.4, 0.6, 0.8, 1.0)  # DOWN cycles these x MAX_BRIGHTNESS
 MA_PER_CHANNEL = 20    # power clamp: mA per fully-lit channel
 POWER_BUDGET_MA = 450  # keep worst case under this (~600 mA rail)
-MOON = (150, 180, 255)
 GAMMA = bytes(int(((i / 255.0) ** 2.6) * 255 + 0.5) for i in range(256))
 EFFECT_NAMES = ("Moon Phase", "Moonlight", "Twinkle")
+PALETTES = (("Moon", (150, 180, 255)), ("Amber", (255, 150, 40)),
+            ("Spore", (120, 255, 90)), ("Rose", (255, 80, 140)))
 
 
-def scale_moon(v, bpp):
+def scale_moon(v, bpp, pal=0):
     v = 0.0 if v < 0.0 else 1.0 if v > 1.0 else v
+    r, g, b = PALETTES[pal][1]
     if bpp == 4:
-        return (0, 0, int(60 * v), int(255 * v))
-    return (int(MOON[0] * v), int(MOON[1] * v), int(MOON[2] * v))
+        # W is a dedicated white LED - only the moon palette wants it lit
+        if pal == 0:
+            return (0, 0, int(60 * v), int(255 * v))
+        return (int(r * v), int(g * v), int(b * v), 0)
+    return (int(r * v), int(g * v), int(b * v))
 
 
 def process_frame(raw, brightness, bpp):
@@ -25,9 +31,11 @@ def process_frame(raw, brightness, bpp):
     for px in raw:
         chan = []
         for c in px:
-            v = int(c * brightness)
-            v = 0 if v < 0 else 255 if v > 255 else v
-            chan.append(GAMMA[v])
+            v = 0 if c < 0 else 255 if c > 255 else int(c)
+            # gamma first, brightness after: dimming before the gamma curve
+            # crushes low levels to zero and skews the colour
+            v = int(GAMMA[v] * brightness)
+            chan.append(0 if v < 0 else 255 if v > 255 else v)
         while len(chan) < bpp: chan.append(0)
         out.append(tuple(chan[:bpp]))
     return out
@@ -45,27 +53,27 @@ def clamp_power(frame, budget=POWER_BUDGET_MA):
     return [tuple(int(c * k) for c in px) for px in frame]
 
 
-def eff_moonphase(t, bpp):
+def eff_moonphase(t, bpp, pal=0):
     center = (t * 0.30) % NUM_LEDS
     out = []
     for i in range(NUM_LEDS):
         d = abs(i - center)
         d = min(d, NUM_LEDS - d)
-        out.append(scale_moon(1.0 - d / 2.5, bpp))
+        out.append(scale_moon(1.0 - d / 2.5, bpp, pal))
     return out
 
 
-def eff_breathe(t, bpp):
+def eff_breathe(t, bpp, pal=0):
     b = 0.30 + 0.50 * (0.5 + 0.5 * math.sin(t * 2 * math.pi * 0.12))
-    return [scale_moon(b, bpp) for _ in range(NUM_LEDS)]
+    return [scale_moon(b, bpp, pal) for _ in range(NUM_LEDS)]
 
 
-def eff_twinkle(t, bpp, state):
+def eff_twinkle(t, bpp, state, pal=0):
     for i in range(NUM_LEDS):
         state[i] *= 0.90
     if random.random() < 0.35:
         state[random.randrange(NUM_LEDS)] = 0.6 + 0.4 * random.random()
-    return [scale_moon(max(0.06, state[i]), bpp) for i in range(NUM_LEDS)]
+    return [scale_moon(max(0.06, state[i]), bpp, pal) for i in range(NUM_LEDS)]
 
 
 import neopixel
@@ -84,6 +92,8 @@ class ShroomgonApp(App):
         super().__init__()
         self.np = None
         self.effect = 0
+        self.pal = 0
+        self.bri = len(BRIGHT_LEVELS) - 1       # start at full MAX_BRIGHTNESS
         self.t = 0.0
         self.phase = 0.0
         self.twinkle_state = [0.0] * NUM_LEDS
@@ -147,12 +157,14 @@ class ShroomgonApp(App):
     def _render_leds(self):
         if self.np is None: return
         if self.effect == 0:
-            raw = eff_moonphase(self.t, BYTES_PER_PIXEL)
+            raw = eff_moonphase(self.t, BYTES_PER_PIXEL, self.pal)
         elif self.effect == 1:
-            raw = eff_breathe(self.t, BYTES_PER_PIXEL)
+            raw = eff_breathe(self.t, BYTES_PER_PIXEL, self.pal)
         else:
-            raw = eff_twinkle(self.t, BYTES_PER_PIXEL, self.twinkle_state)
-        frame = clamp_power(process_frame(raw, MAX_BRIGHTNESS, BYTES_PER_PIXEL))
+            raw = eff_twinkle(self.t, BYTES_PER_PIXEL, self.twinkle_state,
+                              self.pal)
+        bri = MAX_BRIGHTNESS * BRIGHT_LEVELS[self.bri]
+        frame = clamp_power(process_frame(raw, bri, BYTES_PER_PIXEL))
         for i, px in enumerate(frame):
             self.np[i] = px
         self.np.write()
@@ -186,6 +198,14 @@ class ShroomgonApp(App):
             self.effect = (self.effect + 1) % len(EFFECT_NAMES)
             for p in self._peers():            # keep every board in step
                 p.effect = self.effect
+        elif BUTTON_TYPES["DOWN"] in event.button:
+            self.bri = (self.bri + 1) % len(BRIGHT_LEVELS)
+            for p in self._peers():
+                p.bri = self.bri
+        elif BUTTON_TYPES["LEFT"] in event.button:
+            self.pal = (self.pal + 1) % len(PALETTES)
+            for p in self._peers():
+                p.pal = self.pal
         elif BUTTON_TYPES["UP"] in event.button:
             self._install()
 
@@ -226,26 +246,33 @@ class ShroomgonApp(App):
             self._draw_moon(ctx, self.phase)
             ctx.save()
             ctx.text_align = ctx.CENTER
-            ctx.font_size = 16
+            ctx.font_size = 14
             label = EFFECT_NAMES[self.effect] + ("" if self.np else " (no LEDs)")
             boards = 1 + len(self._peers())
             if boards > 1:
                 label += " x%d" % boards
-            ctx.rgb(0.72, 0.78, 1.0).move_to(0, -100).text(label)
-            # button hints: 4 o'clock = next, 10 o'clock = exit, bottom = install
+            ctx.rgb(*self._pal_rgb()).move_to(0, -82).text(label)
+            # hints sit at their button: A=12, C=4, D=6, E=8, F=10 o'clock
             ctx.font_size = 13
+            ctx.rgb(0.45, 0.6, 0.5).move_to(0, -104).text(self._msg or "Install")
             nxt = EFFECT_NAMES[(self.effect + 1) % len(EFFECT_NAMES)]
             ctx.rgb(0.45, 0.5, 0.62).move_to(78, 52).text(nxt)
             ctx.rgb(0.62, 0.45, 0.45).move_to(-78, -52).text("EXIT")
-            ctx.rgb(0.45, 0.6, 0.5).move_to(0, 100).text(self._msg or "UP: Install")
+            ctx.rgb(0.5, 0.5, 0.55).move_to(0, 104).text(
+                "Bri %d/%d" % (self.bri + 1, len(BRIGHT_LEVELS)))
+            npal = PALETTES[(self.pal + 1) % len(PALETTES)][0]
+            ctx.rgb(0.5, 0.5, 0.55).move_to(-78, 52).text(npal)
             ctx.restore()
         except Exception as e:
             print("shroom draw:", e)
         self.draw_overlays(ctx)
 
+    def _pal_rgb(self):
+        return tuple(c / 255.0 for c in PALETTES[self.pal][1])
+
     def _draw_moon(self, ctx, phase):
         R = 70
-        dark, lit = (0.08, 0.09, 0.13), (0.72, 0.78, 1.0)
+        dark, lit = (0.08, 0.09, 0.13), self._pal_rgb()
         tp = 2 * math.pi
         ck = math.cos(phase * tp)
         ctx.rgb(*dark).arc(0, 0, R, 0, tp, False).fill()

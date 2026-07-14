@@ -56,7 +56,7 @@ _stub("system.hexpansion")
 _stub("system.hexpansion.config", HexpansionConfig=object)
 _stub("events")
 _stub("events.input", ButtonDownEvent=object,
-      BUTTON_TYPES={"CONFIRM": 1, "CANCEL": 2, "UP": 3})
+      BUTTON_TYPES={"CONFIRM": 1, "CANCEL": 2, "UP": 3, "DOWN": 4, "LEFT": 5})
 
 # Our file is also called app.py; load it under a distinct name so its
 # `from app import App` resolves to the stub above, not to itself.
@@ -97,41 +97,74 @@ for bpp in (3, 4):
     check(frame_ma(clamped) <= A.POWER_BUDGET_MA + 0.5,
           "bpp=%d clamped under %d mA budget" % (bpp, A.POWER_BUDGET_MA))
 
-# --- every effect, every frame, over time, stays under budget -----------------
+# --- every effect, every palette, every frame, over time, under budget --------
 bpp = A.BYTES_PER_PIXEL
 peak = 0.0
-tw = [0.0] * A.NUM_LEDS
-for step in range(600):            # ~ many seconds of animation
-    t = step * 0.05
-    for eff, raw in (
-        (0, A.eff_moonphase(t, bpp)),
-        (1, A.eff_breathe(t, bpp)),
-        (2, A.eff_twinkle(t, bpp, tw)),
-    ):
-        frame = A.clamp_power(A.process_frame(raw, A.MAX_BRIGHTNESS, bpp))
-        ma = frame_ma(frame)
-        peak = max(peak, ma)
-        if ma > A.POWER_BUDGET_MA + 0.5:
-            check(False, "effect %d exceeded budget: %.1f mA" % (eff, ma))
+bad = False
+for pal in range(len(A.PALETTES)):
+    tw = [0.0] * A.NUM_LEDS
+    for step in range(600):        # ~ many seconds of animation
+        t = step * 0.05
+        for eff, raw in (
+            (0, A.eff_moonphase(t, bpp, pal)),
+            (1, A.eff_breathe(t, bpp, pal)),
+            (2, A.eff_twinkle(t, bpp, tw, pal)),
+        ):
+            frame = A.clamp_power(A.process_frame(raw, A.MAX_BRIGHTNESS, bpp))
+            ma = frame_ma(frame)
+            peak = max(peak, ma)
+            if ma > A.POWER_BUDGET_MA + 0.5:
+                check(False, "effect %d pal %d exceeded budget: %.1f mA"
+                      % (eff, pal, ma))
+                bad = True
+            # frame shape sanity
+            elif len(frame) != A.NUM_LEDS or any(len(px) != bpp for px in frame):
+                check(False, "effect %d pal %d bad frame shape" % (eff, pal))
+                bad = True
+            elif any(c < 0 or c > 255 for px in frame for c in px):
+                check(False, "effect %d pal %d channel out of range" % (eff, pal))
+                bad = True
+            if bad:
+                break
+        if bad:
             break
-        # frame shape sanity
-        if len(frame) != A.NUM_LEDS or any(len(px) != bpp for px in frame):
-            check(False, "effect %d bad frame shape" % eff)
-            break
-        if any(c < 0 or c > 255 for px in frame for c in px):
-            check(False, "effect %d channel out of range" % eff)
-            break
-print("  peak observed across all effects: %.0f mA (budget %d)"
-      % (peak, A.POWER_BUDGET_MA))
-check(peak <= A.POWER_BUDGET_MA + 0.5, "all effects/frames under budget")
+    if bad:
+        break
+print("  peak observed across all effects x %d palettes: %.0f mA (budget %d)"
+      % (len(A.PALETTES), peak, A.POWER_BUDGET_MA))
+check(peak <= A.POWER_BUDGET_MA + 0.5, "all effects/palettes/frames under budget")
+
+# every palette must produce bpp-wide pixels (bpp=4 skips W except on Moon)
+for pal in range(len(A.PALETTES)):
+    for b in (3, 4):
+        px = A.scale_moon(1.0, b, pal)
+        check(len(px) == b and all(0 <= c <= 255 for c in px),
+              "scale_moon pal %d bpp %d well formed" % (pal, b))
 
 # --- brightness cap honoured: processed <= gamma(255*MAX_BRIGHTNESS) ----------
 solid = [(255, 255, 255) if bpp == 3 else (255, 255, 255, 255)
          for _ in range(A.NUM_LEDS)]
 proc = A.process_frame(solid, A.MAX_BRIGHTNESS, bpp)
-cap = A.GAMMA[int(255 * A.MAX_BRIGHTNESS)]
+cap = int(255 * A.MAX_BRIGHTNESS)
 check(all(c <= cap for px in proc for c in px),
-      "no channel exceeds brightness-capped gamma value (%d)" % cap)
+      "no channel exceeds brightness cap (%d)" % cap)
+
+# lowest level must still light up - dimming before gamma used to zero it out
+lo = A.process_frame(A.eff_breathe(2.0, bpp, 0),
+                     A.MAX_BRIGHTNESS * A.BRIGHT_LEVELS[0], bpp)
+check(any(c > 0 for px in lo for c in px), "lowest brightness level is not off")
+
+# --- brightness levels: monotonic, top level == MAX_BRIGHTNESS ----------------
+check(A.BRIGHT_LEVELS[-1] == 1.0, "top brightness level is MAX_BRIGHTNESS")
+check(all(0.0 < A.BRIGHT_LEVELS[i] < A.BRIGHT_LEVELS[i + 1]
+          for i in range(len(A.BRIGHT_LEVELS) - 1)),
+      "brightness levels rise and never reach zero")
+lvl_ma = [frame_ma(A.clamp_power(A.process_frame(
+    A.eff_breathe(2.0, bpp), A.MAX_BRIGHTNESS * lv, bpp)))
+    for lv in A.BRIGHT_LEVELS]
+print("  brightness levels: " + ", ".join("%.1f mA" % m for m in lvl_ma))
+check(all(lvl_ma[i] <= lvl_ma[i + 1] for i in range(len(lvl_ma) - 1)),
+      "higher brightness level draws no less current")
 
 # --- clamp is a no-op when already under budget -------------------------------
 dim = A.process_frame(A.eff_breathe(0.0, bpp), 0.1, bpp)
@@ -167,6 +200,22 @@ board2.effect = 0
 btn = types.SimpleNamespace(button=[A.BUTTON_TYPES["CONFIRM"]])
 board1._on_button(btn)
 check(board1.effect == 1 and board2.effect == 1, "CONFIRM broadcasts to all boards")
+
+board1.pal = 0
+board2.pal = 0
+board1._on_button(types.SimpleNamespace(button=[A.BUTTON_TYPES["LEFT"]]))
+check(board1.pal == 1 and board2.pal == 1, "LEFT broadcasts colour to all boards")
+
+board1.bri = 0
+board2.bri = 0
+board1._on_button(types.SimpleNamespace(button=[A.BUTTON_TYPES["DOWN"]]))
+check(board1.bri == 1 and board2.bri == 1,
+      "DOWN broadcasts brightness to all boards")
+board1.bri = len(A.BRIGHT_LEVELS) - 1
+board1._on_button(types.SimpleNamespace(button=[A.BUTTON_TYPES["DOWN"]]))
+check(board1.bri == 0, "brightness wraps round the cycle")
+check(board1.effect == 1 and board1.pal == 1,
+      "brightness/colour buttons don't disturb the effect")
 
 print()
 print("RESULT:", "ALL PASS" if FAILS == 0 else ("%d FAILURES" % FAILS))
