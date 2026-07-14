@@ -23,15 +23,25 @@ running on a badge with MicroPython `.mpy` bytecode **v6.3**.
   reads `__app_export__`, constructs it with the `HexpansionConfig`, and starts it.
   The app emits `RequestForegroundPushEvent` (from its first background tick, after
   it's registered with the scheduler) so it pops to the screen automatically.
-- **3 effects** (Shroomgon tilt sweep, moonlight breathing, twinkle) × **4 palettes** ×
-  **5 brightness levels**, gamma-corrected. A matching moon phase is drawn on the screen
-  in the current colour.
+- **5 effects** × **4 palettes** × **5 brightness levels**, gamma-corrected. A matching
+  moon phase is drawn on the screen in the current colour, with the app version under it.
+
+| Effect | LEDs | Moon |
+|--------|------|------|
+| `Shroomgon` | sweep follows the badge's tilt | follows tilt |
+| `Auto Moon` | same sweep, on a 20 s clock | cycles on the clock |
+| `Moonlight` | all LEDs breathe together | cycles on the clock |
+| `Ripple` | each LED breathes on its own period, drifting out of phase | clock |
+| `Twinkle` | random sparkle with decay | cycles on the clock |
+
 - **Tilt-driven moon**: the badge's IMU (`imu.acc_read()`) gives the direction of gravity
-  in the badge's own plane; `atan2(y, x)` becomes the moon's angle, so the moon — and the
-  `Shroomgon` LED sweep — spin as you turn the badge. Lying flat there's no angle to read,
-  so it holds still (`TILT_DEADZONE`); the gravity *vector* is low-passed rather than the
-  angle, which would jump at the 0/1 wrap. No IMU, or a read that throws, falls back to a
-  slow timed sweep — never a crash.
+  in the badge's own plane; `atan2(y, x)` plus `TILT_OFFSET` becomes the moon's angle, so
+  the moon — and the `Shroomgon` LED sweep — spin as you turn the badge. Lying flat there's
+  no angle to read, so it holds still (`TILT_DEADZONE`); the gravity *vector* is low-passed
+  rather than the angle, which would jump at the 0/1 wrap. No IMU, or a read that throws,
+  falls back to a slow timed sweep — never a crash.
+- **Version on screen** (`VERSION`, small and dim under the moon) and in the Install
+  message, so you can tell at a glance which build a board or an installed copy is running.
 - **LEDs run in `background_task`** — the light show keeps going even after you exit
   the screen; only a real unplug/stop (`deinit`) blanks them.
 - **Power clamp (safety)**: ~20 mA per fully-lit channel, scaled so worst case stays
@@ -100,7 +110,7 @@ lifecycle. Unplugging one board blanks only its strip; the others keep animating
   stops itself. This is what keeps board #2 from being mistaken for a duplicate.
 
 Power is clamped **per strip** (450 mA), which matches the per-port 3.3 V rail. Measured
-peak is ~41 mA per strip at full brightness, so 6 boards are nowhere near any total.
+peak is ~71 mA per strip at full brightness, so 6 boards are nowhere near any total.
 
 Flash each board the same way, with `PORT` in `prepare_shroomgon.py` set to its slot.
 They can share the same VID/PID/`unique_id` — the OS keys mounts by port.
@@ -112,7 +122,8 @@ They can share the same VID/PID/`unique_id` — the OS keys mounts by port.
 ## Building `app.mpy`
 
 The M24C64 (8 KB, 512-byte LittleFS blocks) leaves ~6.5 KB for one file; the full app
-is larger, so it ships as compiled bytecode (~4.4 KB, fits with ~2.5 KB free).
+is larger, so it ships as compiled bytecode (~5.8 KB, fits with ~0.7 KB spare — the
+empirical ceiling for a single file on this fs is 6568 B, so watch the margin).
 
 `.mpy` bytecode is version-locked to the badge's MicroPython. This badge is **mpy
 v6.3**; the compiled file tags no v6.1+ features (header `4D 06 00`) so it loads on any
@@ -178,6 +189,9 @@ Top-of-file constants in `app.py` (rebuild `app.mpy` after changing):
 | `BRIGHT_START` | Index into `BRIGHT_LEVELS` the app boots at. |
 | `TILT_DEADZONE` | Squared in-plane gravity below which the badge counts as flat. |
 | `TILT_SMOOTH` | 0..1 low-pass on the gravity vector. Lower = smoother, laggier. |
+| `TILT_OFFSET` | Turns to rotate the tilt mapping. `0.25` puts the lit face up at rest. |
+| `AUTO_RATE` | Turns/sec for the non-tilt effects' moon. `0.05` = 20 s per cycle. |
+| `VERSION` | Shown under the moon and in the Install message. Bump it when you reflash. |
 | `PALETTES` | `(name, (r, g, b))` colours the LEFT button cycles. Index 0 is the moon. |
 | `POWER_BUDGET_MA` / `MA_PER_CHANNEL` | Power-clamp budget / per-channel estimate. |
 | `VID` / `PID` | Must match `prepare_shroomgon.py` (used by port auto-detect). |
@@ -185,8 +199,9 @@ Top-of-file constants in `app.py` (rebuild `app.mpy` after changing):
 > This board routes DIN to **HS1 = pin 12** → `LED_PIN_INDEX = 0`. If a revision moves
 > DIN to another high-speed pin, update the index.
 
-**Tuning brightness:** measured peak across all effects and palettes is ~41 mA at level
-5/5 (vs the 450 mA budget) — huge headroom. Raise `MAX_BRIGHTNESS` freely if the top
+**Tuning brightness:** measured peak across all effects and palettes is ~71 mA at level
+5/5 (vs the 450 mA budget) — `Ripple` is the hungriest, since its LEDs can drift into
+alignment near full. Huge headroom either way: raise `MAX_BRIGHTNESS` freely if the top
 level still looks dim; the clamp keeps enforcing the ceiling.
 
 ## Updating on an already-provisioned EEPROM

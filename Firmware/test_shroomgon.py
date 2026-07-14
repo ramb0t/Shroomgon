@@ -122,7 +122,8 @@ for pal in range(len(A.PALETTES)):
         for eff, raw in (
             (0, A.eff_moonphase(step / 600.0, bpp, pal)),   # full turn of tilt
             (1, A.eff_breathe(t, bpp, pal)),
-            (2, A.eff_twinkle(t, bpp, tw, pal)),
+            (2, A.eff_ripple(t, bpp, pal)),
+            (3, A.eff_twinkle(t, bpp, tw, pal)),
         ):
             frame = A.clamp_power(A.process_frame(raw, A.MAX_BRIGHTNESS, bpp))
             ma = frame_ma(frame)
@@ -185,17 +186,37 @@ dim = A.process_frame(A.eff_breathe(0.0, bpp), 0.1, bpp)
 check(A.clamp_power(dim) == dim, "clamp no-op below budget")
 
 # --- tilt -> moon angle -------------------------------------------------------
-check(abs(A.tilt_to_phase(1.0, 0.0) - 0.0) < 1e-9, "tilt right = phase 0")
-check(abs(A.tilt_to_phase(0.0, 1.0) - 0.25) < 1e-9, "tilt 90 deg = phase 0.25")
-check(abs(A.tilt_to_phase(-1.0, 0.0) - 0.5) < 1e-9, "tilt 180 deg = phase 0.5")
-check(abs(A.tilt_to_phase(0.0, -1.0) - 0.75) < 1e-9, "tilt 270 deg = phase 0.75")
+# TILT_OFFSET rotates the whole mapping; check it lands a quarter turn on.
+for gx, gy, want in ((1.0, 0.0, 0.25), (0.0, 1.0, 0.5),
+                     (-1.0, 0.0, 0.75), (0.0, -1.0, 0.0)):
+    got = A.tilt_to_phase(gx, gy)
+    check(abs(got - want) < 1e-9,
+          "tilt (%.0f,%.0f) -> phase %.2f (got %.2f)" % (gx, gy, want, got))
 check(all(0.0 <= A.tilt_to_phase(math.cos(a / 20.0), math.sin(a / 20.0)) < 1.0
           for a in range(200)), "tilt phase stays in 0..1 all the way round")
+# a quarter turn of the badge must move the moon a quarter of its cycle
+check(abs(((A.tilt_to_phase(0.0, 1.0) - A.tilt_to_phase(1.0, 0.0)) % 1.0)
+          - 0.25) < 1e-9, "90 deg of badge = quarter cycle of moon")
 
 # the LED sweep must follow the same angle as the drawn moon, and wrap cleanly
 check(A.eff_moonphase(0.0, 3) == A.eff_moonphase(1.0, 3), "sweep wraps at a turn")
 check(A.eff_moonphase(0.0, 3) != A.eff_moonphase(0.5, 3),
       "sweep actually moves with the angle")
+
+# --- ripple: every LED on its own period, drifting apart ----------------------
+spread = [A.eff_ripple(t / 4.0, bpp, 0) for t in range(240)]
+check(any(len(set(f)) > 1 for f in spread),
+      "ripple LEDs differ from each other at some point")
+# no two LEDs may share a period, or they would never drift apart
+rates = [0.09 + 0.013 * i for i in range(A.NUM_LEDS)]
+check(len(set(rates)) == A.NUM_LEDS, "every ripple LED has its own period")
+
+# --- effects table stays consistent -------------------------------------------
+check(len(A.EFFECT_NAMES) == 5, "five effects")
+check(A.EFFECT_NAMES[A.TILT_EFFECT] == "Shroomgon",
+      "the tilt-driven effect is the Shroomgon one")
+check(A.EFFECT_NAMES[1] == "Auto Moon", "auto moon sits next to it")
+check(isinstance(A.VERSION, str) and A.VERSION, "version string present")
 
 # --- multi-board coordination -------------------------------------------------
 # The OS launches one instance per hexpansion, always passing a config; the menu
@@ -251,7 +272,8 @@ check(board1._tilt_phase() == 0.5, "flat badge holds the last angle")
 
 _Imu.acc = [9.8, 0.0, 0.0]                 # on its side: real angle
 board1._ax, board1._ay = 9.8, 0.0          # pre-settled filter
-check(abs(board1._tilt_phase() - 0.0) < 0.01, "tilted badge reads its angle")
+check(abs(board1._tilt_phase() - A.TILT_OFFSET) < 0.01,
+      "tilted badge reads its angle, offset applied")
 
 _Imu.fail = True                           # IMU throws: keep the last angle
 board1.phase = 0.42

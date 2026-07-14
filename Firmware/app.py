@@ -1,6 +1,8 @@
 # Shroomgon - moon hexpansion app (7x SK6812, auto-runs from EEPROM).
 import math, random, asyncio, time
 
+VERSION = "1.3"        # shown on screen - check it after a reflash/reinstall
+
 # board config - edit for your board / revision:
 LED_PIN_INDEX = 0      # DIN: HS1=config.pin[0] .. HS4=config.pin[3]
 NUM_LEDS = 7
@@ -11,10 +13,13 @@ BRIGHT_LEVELS = (0.03, 0.27, 0.52, 0.76, 1.0)
 BRIGHT_START = 2
 TILT_DEADZONE = 2.25   # (m/s^2)^2 - below this the badge is flat, hold still
 TILT_SMOOTH = 0.25     # 0..1 low-pass on the gravity vector
+TILT_OFFSET = 0.25     # turns: puts the lit face, not the dark one, up at rest
+AUTO_RATE = 0.05       # turns/sec for the auto moon: one cycle per 20s
 MA_PER_CHANNEL = 20    # power clamp: mA per fully-lit channel
 POWER_BUDGET_MA = 450  # keep worst case under this (~600 mA rail)
 GAMMA = bytes(int(((i / 255.0) ** 2.6) * 255 + 0.5) for i in range(256))
-EFFECT_NAMES = ("Shroomgon", "Moonlight", "Twinkle")
+EFFECT_NAMES = ("Shroomgon", "Auto Moon", "Moonlight", "Ripple", "Twinkle")
+TILT_EFFECT = 0        # only this one follows the badge; the rest auto-cycle
 PALETTES = (("Moon", (150, 180, 255)), ("Amber", (255, 150, 40)),
             ("Spore", (120, 255, 90)), ("Rose", (255, 80, 140)))
 
@@ -59,7 +64,7 @@ def clamp_power(frame, budget=POWER_BUDGET_MA):
 
 def tilt_to_phase(x, y):
     # direction of gravity in the badge's own plane, as 0..1 around the face
-    return (math.atan2(y, x) / (2 * math.pi)) % 1.0
+    return (math.atan2(y, x) / (2 * math.pi) + TILT_OFFSET) % 1.0
 
 
 def eff_moonphase(phase, bpp, pal=0):
@@ -75,6 +80,16 @@ def eff_moonphase(phase, bpp, pal=0):
 def eff_breathe(t, bpp, pal=0):
     b = 0.30 + 0.50 * (0.5 + 0.5 * math.sin(t * 2 * math.pi * 0.12))
     return [scale_moon(b, bpp, pal) for _ in range(NUM_LEDS)]
+
+
+def eff_ripple(t, bpp, pal=0):
+    # every LED breathes on its own period, so they drift out of phase
+    out = []
+    for i in range(NUM_LEDS):
+        rate = 0.09 + 0.013 * i
+        b = 0.08 + 0.92 * (0.5 + 0.5 * math.sin(t * 2 * math.pi * rate))
+        out.append(scale_moon(b, bpp, pal))
+    return out
 
 
 def eff_twinkle(t, bpp, state, pal=0):
@@ -186,10 +201,12 @@ class ShroomgonApp(App):
 
     def _render_leds(self):
         if self.np is None: return
-        if self.effect == 0:
+        if self.effect <= 1:            # tilt-driven and auto moon: same sweep
             raw = eff_moonphase(self.phase, BYTES_PER_PIXEL, self.pal)
-        elif self.effect == 1:
+        elif self.effect == 2:
             raw = eff_breathe(self.t, BYTES_PER_PIXEL, self.pal)
+        elif self.effect == 3:
+            raw = eff_ripple(self.t, BYTES_PER_PIXEL, self.pal)
         else:
             raw = eff_twinkle(self.t, BYTES_PER_PIXEL, self.twinkle_state,
                               self.pal)
@@ -215,7 +232,10 @@ class ShroomgonApp(App):
                     if not any(getattr(p, "_pushed", False) for p in self._peers()):
                         eventbus.emit(RequestForegroundPushEvent(self))
                 self.t = time.ticks_ms() / 1000.0    # shared clock: boards sync
-                self.phase = self._tilt_phase()      # moon follows the badge
+                # only the tilt effect follows the badge; the rest cycle on
+                # the clock, which keeps every board's moon in step
+                self.phase = (self._tilt_phase() if self.effect == TILT_EFFECT
+                              else (self.t * AUTO_RATE) % 1.0)
                 self._render_leds()
             except Exception as e:
                 print("shroom bg:", e)
@@ -257,7 +277,7 @@ class ShroomgonApp(App):
                     continue
                 with open("/apps/Shroomgon/" + name, "wb") as f:
                     f.write(data)
-                self._msg = "Installed"
+                self._msg = "Installed v" + VERSION
                 return
             self._msg = "No source"
         except Exception as e:
@@ -292,6 +312,8 @@ class ShroomgonApp(App):
                 "Bri %d/%d" % (self.bri + 1, len(BRIGHT_LEVELS)))
             npal = PALETTES[(self.pal + 1) % len(PALETTES)][0]
             ctx.rgb(0.5, 0.5, 0.55).move_to(-78, 52).text(npal)
+            ctx.font_size = 11
+            ctx.rgb(0.3, 0.3, 0.34).move_to(0, 86).text("v" + VERSION)
             ctx.restore()
         except Exception as e:
             print("shroom draw:", e)
