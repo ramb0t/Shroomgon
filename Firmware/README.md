@@ -23,7 +23,7 @@ running on a badge with MicroPython `.mpy` bytecode **v6.3**.
   reads `__app_export__`, constructs it with the `HexpansionConfig`, and starts it.
   The app emits `RequestForegroundPushEvent` (from its first background tick, after
   it's registered with the scheduler) so it pops to the screen automatically.
-- **5 effects** × **4 palettes** × **5 brightness levels**, gamma-corrected. A matching
+- **5 effects** × **5 palettes** × **5 brightness levels**, gamma-corrected. A matching
   moon phase is drawn on the screen in the current colour, with the app version under it.
 
 | Effect | LEDs | Moon |
@@ -68,9 +68,22 @@ D=`DOWN`, E=`LEFT`, F=`CANCEL`. Each hint is drawn at its own button.
 | **LEFT** (E) | Next colour palette | 8 o'clock (next palette name) |
 | **CANCEL** (F) | Exit to menu (LEDs keep running) | 10 o'clock (`EXIT`) |
 
-**Colours**: Moon (cool white-blue), Amber, Spore (green), Rose. The palette tints the
-on-screen moon too. On RGBW strips (`BYTES_PER_PIXEL = 4`) only Moon drives the W
-channel; the other palettes use RGB with W off.
+**Colours**: Moon (cool white-blue), Amber, Spore (green), Rose, and **Badge**. The
+palette tints the on-screen moon too. On RGBW strips (`BYTES_PER_PIXEL = 4`) only Moon
+drives the W channel; the other palettes use RGB with W off.
+
+**Badge palette** matches the badge's own front-panel LED — the one above your port — so
+the Shroomgon rides along with the default rainbow cycle (or whatever pattern is set).
+
+- Front LEDs are `tildagonos.leds[1..12]`, readable via `ComposedNeoPixel.__getitem__`.
+  Port *N* sits at LED **2N**: the notification component places port *N* at
+  `(2π/12)·(2N−1)`, which lands on that LED. `PORT_LED_OFFSET` nudges the mapping if a
+  board disagrees.
+- The stored value is the pattern colour **× `pattern_brightness` (0.1 by default)**, so a
+  raw read is ~10% of the real colour. We normalise the largest channel back to 255 —
+  taking the LED's *hue* and applying our own brightness. Downside: at 10% the channels
+  are quantised to ~25 steps, so the hue is approximate.
+- An unlit LED (all channels 0) has no hue to match, so the last colour is held.
 
 **Brightness**: `BRIGHT_LEVELS` are linear multipliers of `MAX_BRIGHTNESS` (0.33), giving
 0.01 / 0.09 / 0.17 / 0.25 / 0.33 → measured **0.5 / 11 / 21 / 31 / 41 mA** per strip. Boots
@@ -116,7 +129,7 @@ lifecycle. Unplugging one board blanks only its strip; the others keep animating
   stops itself. This is what keeps board #2 from being mistaken for a duplicate.
 
 Power is clamped **per strip** (450 mA), which matches the per-port 3.3 V rail. Measured
-peak is ~71 mA per strip at full brightness, so 6 boards are nowhere near any total.
+peak is ~129 mA per strip at full brightness (Badge palette on a white front LED), so 6 boards are nowhere near any total.
 
 Flash each board the same way, with `PORT` in `prepare_shroomgon.py` set to its slot.
 They can share the same VID/PID/`unique_id` — the OS keys mounts by port.
@@ -128,7 +141,7 @@ They can share the same VID/PID/`unique_id` — the OS keys mounts by port.
 ## Building `app.mpy`
 
 The M24C64 (8 KB, 512-byte LittleFS blocks) leaves ~6.5 KB for one file; the full app
-is larger, so it ships as compiled bytecode (~5.8 KB, fits with ~0.7 KB spare — the
+is larger, so it ships as compiled bytecode (~6.2 KB, fits with only ~370 B spare — the
 empirical ceiling for a single file on this fs is 6568 B, so watch the margin).
 
 `.mpy` bytecode is version-locked to the badge's MicroPython. This badge is **mpy
@@ -200,17 +213,19 @@ Top-of-file constants in `app.py` (rebuild `app.mpy` after changing):
 | `SPIN_MAX_DT` | Seconds; frame gaps longer than this are ignored, not integrated. |
 | `AUTO_RATE` | Turns/sec for the non-spin effects' moon. `0.05` = 20 s per cycle. |
 | `VERSION` | Shown under the moon and in the Install message. Bump it when you reflash. |
-| `PALETTES` | `(name, (r, g, b))` colours the LEFT button cycles. Index 0 is the moon. |
+| `PALETTES` | `(name, (r, g, b))` colours the LEFT button cycles. Index 0 is the moon; a `None` colour means "live", read from the front-panel LED. |
+| `PORT_LED_OFFSET` | Nudges the port→front-LED mapping (port *N* → LED 2N by default). |
 | `POWER_BUDGET_MA` / `MA_PER_CHANNEL` | Power-clamp budget / per-channel estimate. |
 | `VID` / `PID` | Must match `prepare_shroomgon.py` (used by port auto-detect). |
 
 > This board routes DIN to **HS1 = pin 12** → `LED_PIN_INDEX = 0`. If a revision moves
 > DIN to another high-speed pin, update the index.
 
-**Tuning brightness:** measured peak across all effects and palettes is ~71 mA at level
-5/5 (vs the 450 mA budget) — `Ripple` is the hungriest, since its LEDs can drift into
-alignment near full. Huge headroom either way: raise `MAX_BRIGHTNESS` freely if the top
-level still looks dim; the clamp keeps enforcing the ceiling.
+**Tuning brightness:** measured peak at level 5/5 is ~71 mA on the fixed palettes, and
+~129 mA on `Badge` if the front LED goes full white (vs the 450 mA budget). `Ripple` is
+the hungriest effect, since its LEDs can drift into alignment near full. Huge headroom
+either way: raise `MAX_BRIGHTNESS` freely if the top level still looks dim; the clamp
+keeps enforcing the ceiling.
 
 ## Updating on an already-provisioned EEPROM
 

@@ -65,8 +65,22 @@ class _Imu:
         return cls.gyro
 
 
+class _Leds:
+    """tildagonos.leds - 19 pixels, front panel is 1..12."""
+    def __init__(self):
+        self.vals = [(0, 0, 0)] * 19
+
+    def __getitem__(self, i):
+        return self.vals[i]
+
+
+class _Tildagonos:
+    leds = _Leds()
+
+
 _stub("neopixel", NeoPixel=object)
 sys.modules["imu"] = _Imu
+_stub("tildagonos", tildagonos=_Tildagonos())
 _stub("app", App=_App)          # badge base-class module (same name as our file)
 _stub("system")
 _stub("system.eventbus", eventbus=_EventBus())
@@ -216,6 +230,34 @@ check(A.eff_moonphase(0.0, 3) == A.eff_moonphase(1.0, 3), "sweep wraps at a turn
 check(A.eff_moonphase(0.0, 3) != A.eff_moonphase(0.5, 3),
       "sweep actually moves with the angle")
 
+# --- Badge palette: live colour from the front-panel LED -----------------------
+badge = [i for i, (_n, c) in enumerate(A.PALETTES) if c is None]
+check(len(badge) == 1, "exactly one live palette")
+bpal = badge[0]
+A.LIVE[0], A.LIVE[1], A.LIVE[2] = 10, 20, 30
+check(A.pal_rgb(bpal) == (10, 20, 30), "live palette resolves to LIVE")
+A.LIVE[0], A.LIVE[1], A.LIVE[2] = 200, 100, 0
+check(A.pal_rgb(bpal) == (200, 100, 0), "live palette follows LIVE as it changes")
+check(A.pal_rgb(0) == A.PALETTES[0][1], "fixed palettes are unaffected by LIVE")
+# a live frame must still be a well-formed, in-range frame
+lf = A.process_frame(A.eff_breathe(1.0, bpp, bpal), A.MAX_BRIGHTNESS, bpp)
+check(len(lf) == A.NUM_LEDS and all(len(px) == bpp for px in lf)
+      and all(0 <= c <= 255 for px in lf for c in px), "live palette frame sane")
+# worst case: the front LED is full white, the hungriest colour LIVE can hold
+A.LIVE[0], A.LIVE[1], A.LIVE[2] = 255, 255, 255
+wpeak = 0.0
+wtw = [0.0] * A.NUM_LEDS
+for step in range(200):
+    t = step * 0.05
+    for raw in (A.eff_moonphase(step / 200.0, bpp, bpal),
+                A.eff_breathe(t, bpp, bpal), A.eff_ripple(t, bpp, bpal),
+                A.eff_twinkle(t, bpp, wtw, bpal)):
+        f = A.clamp_power(A.process_frame(raw, A.MAX_BRIGHTNESS, bpp))
+        wpeak = max(wpeak, frame_ma(f))
+print("  live palette at full white: peak %.0f mA" % wpeak)
+check(wpeak <= A.POWER_BUDGET_MA + 0.5, "live palette stays under budget")
+A.LIVE[0], A.LIVE[1], A.LIVE[2] = 150, 180, 255      # back to the default
+
 # --- ripple: every LED on its own period, drifting apart ----------------------
 spread = [A.eff_ripple(t / 4.0, bpp, 0) for t in range(240)]
 check(any(len(set(f)) > 1 for f in spread),
@@ -314,6 +356,28 @@ _Imu.fail = True                           # IMU throws: keep the last angle
 board1.phase = 0.42
 check(board1._spin_phase() == 0.42, "IMU failure holds the last angle")
 _Imu.fail = False
+
+# --- reading the front-panel LED above our port -------------------------------
+leds = sys.modules["tildagonos"].tildagonos.leds
+board1.config = _Cfg()                     # port 1
+leds.vals = [(0, 0, 0)] * 19
+leds.vals[2] = (25, 0, 0)                  # port 1 -> LED 2, dimmed rainbow red
+check(board1._badge_rgb() == (255, 0, 0),
+      "front LED hue is normalised back to full brightness")
+
+leds.vals[2] = (10, 20, 0)                 # hue must survive normalising
+r, g, b = board1._badge_rgb()
+check(b == 0 and abs(g / 255.0 - 1.0) < 0.01 and abs(r / 255.0 - 0.5) < 0.02,
+      "normalising keeps the ratio between channels")
+
+leds.vals[2] = (0, 0, 0)                   # LED off: nothing to match
+check(board1._badge_rgb() is None, "an unlit front LED reports no colour")
+
+leds.vals = [(0, 0, 0)] * 19               # port 3 must read LED 6, not LED 2
+leds.vals[6] = (0, 30, 0)
+board1.config = types.SimpleNamespace(port=3, pin=[0, 1, 2, 3])
+check(board1._badge_rgb() == (0, 255, 0), "each port reads its own LED")
+board1.config = _Cfg()
 
 check(A.BRIGHT_START == 2 and 0 <= A.BRIGHT_START < len(A.BRIGHT_LEVELS),
       "boots at a valid brightness level")

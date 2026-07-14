@@ -1,7 +1,7 @@
 # Shroomgon - moon hexpansion app (7x SK6812, auto-runs from EEPROM).
 import math, random, asyncio, time
 
-VERSION = "1.5"        # shown on screen - check it after a reflash/reinstall
+VERSION = "1.6"        # shown on screen - check it after a reflash/reinstall
 
 # board config - edit for your board / revision:
 LED_PIN_INDEX = 0      # DIN: HS1=config.pin[0] .. HS4=config.pin[3]
@@ -23,13 +23,24 @@ POWER_BUDGET_MA = 450  # keep worst case under this (~600 mA rail)
 GAMMA = bytes(int(((i / 255.0) ** 2.6) * 255 + 0.5) for i in range(256))
 EFFECT_NAMES = ("Shroomgon", "Auto Moon", "Moonlight", "Ripple", "Twinkle")
 SPIN_EFFECT = 0        # only this one follows the badge; the rest auto-cycle
+# None = live colour, taken from the badge's own front-panel LED each frame.
 PALETTES = (("Moon", (150, 180, 255)), ("Amber", (255, 150, 40)),
-            ("Spore", (120, 255, 90)), ("Rose", (255, 80, 140)))
+            ("Spore", (120, 255, 90)), ("Rose", (255, 80, 140)),
+            ("Badge", None))
+LIVE = [150, 180, 255]  # what the Badge palette resolves to right now
+# Front LEDs are tildagonos.leds[1..12]; port N sits at LED 2N (the notification
+# component rotates by (2pi/12)*(2N-1)). Nudge if your board sits off by one.
+PORT_LED_OFFSET = 0
+
+
+def pal_rgb(pal):
+    c = PALETTES[pal][1]
+    return tuple(LIVE) if c is None else c
 
 
 def scale_moon(v, bpp, pal=0):
     v = 0.0 if v < 0.0 else 1.0 if v > 1.0 else v
-    r, g, b = PALETTES[pal][1]
+    r, g, b = pal_rgb(pal)
     if bpp == 4:
         # W is a dedicated white LED - only the moon palette wants it lit
         if pal == 0:
@@ -181,6 +192,23 @@ class ShroomgonApp(App):
                 pass
         return None
 
+    def _badge_rgb(self):
+        # The front-panel LED above our port. Stored values are the pattern
+        # colour x pattern_brightness (0.1 by default), so normalise back up:
+        # we want its hue, at our own brightness.
+        try:
+            from tildagonos import tildagonos
+            port = self.config.port if self.config else 1
+            led = ((2 * port - 1 + PORT_LED_OFFSET) % 12) + 1
+            r, g, b = tildagonos.leds[led][:3]
+        except Exception:
+            return None
+        m = max(r, g, b)
+        if m < 1:                       # LED is off: nothing to match
+            return None
+        k = 255.0 / m
+        return (int(r * k + 0.5), int(g * k + 0.5), int(b * k + 0.5))
+
     def _spin_phase(self):
         if imu is None:
             return (self.t * AUTO_RATE) % 1.0   # no IMU: slow sweep as before
@@ -239,6 +267,10 @@ class ShroomgonApp(App):
                 # the clock, which keeps every board's moon in step
                 self.phase = (self._spin_phase() if self.effect == SPIN_EFFECT
                               else (self.t * AUTO_RATE) % 1.0)
+                if PALETTES[self.pal][1] is None:   # Badge: follow the front LED
+                    c = self._badge_rgb()
+                    if c is not None:
+                        LIVE[0], LIVE[1], LIVE[2] = c
                 self._render_leds()
             except Exception as e:
                 print("shroom bg:", e)
@@ -323,7 +355,7 @@ class ShroomgonApp(App):
         self.draw_overlays(ctx)
 
     def _pal_rgb(self):
-        return tuple(c / 255.0 for c in PALETTES[self.pal][1])
+        return tuple(c / 255.0 for c in pal_rgb(self.pal))
 
     def _draw_moon(self, ctx, phase):
         R = 70
