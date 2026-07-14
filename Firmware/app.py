@@ -5,12 +5,16 @@ import math, random, asyncio, time
 LED_PIN_INDEX = 0      # DIN: HS1=config.pin[0] .. HS4=config.pin[3]
 NUM_LEDS = 7
 BYTES_PER_PIXEL = 3    # 3=RGB SK6812, 4=RGBW (uses W channel)
-MAX_BRIGHTNESS = 0.55  # 0..1 soft cap, applied before the power clamp
-BRIGHT_LEVELS = (0.2, 0.4, 0.6, 0.8, 1.0)  # DOWN cycles these x MAX_BRIGHTNESS
+MAX_BRIGHTNESS = 0.33  # 0..1 soft cap, applied after gamma, before the clamp
+# DOWN cycles these x MAX_BRIGHTNESS -> 0.01 .. 0.33. Boots at BRIGHT_START.
+BRIGHT_LEVELS = (0.03, 0.27, 0.52, 0.76, 1.0)
+BRIGHT_START = 2
+TILT_DEADZONE = 2.25   # (m/s^2)^2 - below this the badge is flat, hold still
+TILT_SMOOTH = 0.25     # 0..1 low-pass on the gravity vector
 MA_PER_CHANNEL = 20    # power clamp: mA per fully-lit channel
 POWER_BUDGET_MA = 450  # keep worst case under this (~600 mA rail)
 GAMMA = bytes(int(((i / 255.0) ** 2.6) * 255 + 0.5) for i in range(256))
-EFFECT_NAMES = ("Moon Phase", "Moonlight", "Twinkle")
+EFFECT_NAMES = ("Shroomgon", "Moonlight", "Twinkle")
 PALETTES = (("Moon", (150, 180, 255)), ("Amber", (255, 150, 40)),
             ("Spore", (120, 255, 90)), ("Rose", (255, 80, 140)))
 
@@ -53,8 +57,13 @@ def clamp_power(frame, budget=POWER_BUDGET_MA):
     return [tuple(int(c * k) for c in px) for px in frame]
 
 
-def eff_moonphase(t, bpp, pal=0):
-    center = (t * 0.30) % NUM_LEDS
+def tilt_to_phase(x, y):
+    # direction of gravity in the badge's own plane, as 0..1 around the face
+    return (math.atan2(y, x) / (2 * math.pi)) % 1.0
+
+
+def eff_moonphase(phase, bpp, pal=0):
+    center = (phase * NUM_LEDS) % NUM_LEDS
     out = []
     for i in range(NUM_LEDS):
         d = abs(i - center)
@@ -77,6 +86,10 @@ def eff_twinkle(t, bpp, state, pal=0):
 
 
 import neopixel
+try:
+    import imu                    # native module: acc_read() -> [x, y, z] m/s^2
+except ImportError:
+    imu = None                    # no IMU: the moon falls back to a slow sweep
 from app import App
 from system.eventbus import eventbus
 from system.scheduler.events import RequestForegroundPushEvent, RequestStopAppEvent
@@ -93,9 +106,11 @@ class ShroomgonApp(App):
         self.np = None
         self.effect = 0
         self.pal = 0
-        self.bri = len(BRIGHT_LEVELS) - 1       # start at full MAX_BRIGHTNESS
+        self.bri = BRIGHT_START
         self.t = 0.0
         self.phase = 0.0
+        self._ax = 0.0
+        self._ay = 0.0
         self.twinkle_state = [0.0] * NUM_LEDS
         self._pushed = False
         self._msg = ""
@@ -146,6 +161,21 @@ class ShroomgonApp(App):
                 pass
         return None
 
+    def _tilt_phase(self):
+        if imu is None:
+            return (self.t * 0.05) % 1.0    # no IMU: slow sweep as before
+        try:
+            a = imu.acc_read()
+            x, y = a[0], a[1]
+        except Exception:
+            return self.phase
+        if x * x + y * y < TILT_DEADZONE:   # lying flat: no angle to read
+            return self.phase
+        # low-pass the vector, not the angle - the angle wraps at 0/1
+        self._ax += (x - self._ax) * TILT_SMOOTH
+        self._ay += (y - self._ay) * TILT_SMOOTH
+        return tilt_to_phase(self._ax, self._ay)
+
     def _all_off(self):
         if self.np is None: return
         try:
@@ -157,7 +187,7 @@ class ShroomgonApp(App):
     def _render_leds(self):
         if self.np is None: return
         if self.effect == 0:
-            raw = eff_moonphase(self.t, BYTES_PER_PIXEL, self.pal)
+            raw = eff_moonphase(self.phase, BYTES_PER_PIXEL, self.pal)
         elif self.effect == 1:
             raw = eff_breathe(self.t, BYTES_PER_PIXEL, self.pal)
         else:
@@ -185,7 +215,7 @@ class ShroomgonApp(App):
                     if not any(getattr(p, "_pushed", False) for p in self._peers()):
                         eventbus.emit(RequestForegroundPushEvent(self))
                 self.t = time.ticks_ms() / 1000.0    # shared clock: boards sync
-                self.phase = (self.t * 0.05) % 1.0   # ~20s moon cycle
+                self.phase = self._tilt_phase()      # moon follows the badge
                 self._render_leds()
             except Exception as e:
                 print("shroom bg:", e)

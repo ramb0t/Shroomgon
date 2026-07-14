@@ -23,9 +23,15 @@ running on a badge with MicroPython `.mpy` bytecode **v6.3**.
   reads `__app_export__`, constructs it with the `HexpansionConfig`, and starts it.
   The app emits `RequestForegroundPushEvent` (from its first background tick, after
   it's registered with the scheduler) so it pops to the screen automatically.
-- **3 effects** (moon-phase sweep, moonlight breathing, twinkle) × **4 palettes** ×
+- **3 effects** (Shroomgon tilt sweep, moonlight breathing, twinkle) × **4 palettes** ×
   **5 brightness levels**, gamma-corrected. A matching moon phase is drawn on the screen
   in the current colour.
+- **Tilt-driven moon**: the badge's IMU (`imu.acc_read()`) gives the direction of gravity
+  in the badge's own plane; `atan2(y, x)` becomes the moon's angle, so the moon — and the
+  `Shroomgon` LED sweep — spin as you turn the badge. Lying flat there's no angle to read,
+  so it holds still (`TILT_DEADZONE`); the gravity *vector* is low-passed rather than the
+  angle, which would jump at the 0/1 wrap. No IMU, or a read that throws, falls back to a
+  slow timed sweep — never a crash.
 - **LEDs run in `background_task`** — the light show keeps going even after you exit
   the screen; only a real unplug/stop (`deinit`) blanks them.
 - **Power clamp (safety)**: ~20 mA per fully-lit channel, scaled so worst case stays
@@ -50,8 +56,10 @@ D=`DOWN`, E=`LEFT`, F=`CANCEL`. Each hint is drawn at its own button.
 on-screen moon too. On RGBW strips (`BYTES_PER_PIXEL = 4`) only Moon drives the W
 channel; the other palettes use RGB with W off.
 
-**Brightness**: `BRIGHT_LEVELS` are linear multipliers of `MAX_BRIGHTNESS`, defaulting to
-the top level. Measured 13 / 27 / 41 / 56 / 70 mA per strip — all far under the clamp.
+**Brightness**: `BRIGHT_LEVELS` are linear multipliers of `MAX_BRIGHTNESS` (0.33), giving
+0.01 / 0.09 / 0.17 / 0.25 / 0.33 → measured **0.5 / 11 / 21 / 31 / 41 mA** per strip. Boots
+at level 3 (`BRIGHT_START`). Level 1 is a deliberate near-off whisper — at 0.01 most
+channels round to zero, so it reads as a dim tint rather than the palette colour.
 
 ## Install / relaunch / reconnect
 
@@ -92,7 +100,7 @@ lifecycle. Unplugging one board blanks only its strip; the others keep animating
   stops itself. This is what keeps board #2 from being mistaken for a duplicate.
 
 Power is clamped **per strip** (450 mA), which matches the per-port 3.3 V rail. Measured
-peak is ~70 mA per strip at full brightness, so 6 boards are nowhere near any total.
+peak is ~41 mA per strip at full brightness, so 6 boards are nowhere near any total.
 
 Flash each board the same way, with `PORT` in `prepare_shroomgon.py` set to its slot.
 They can share the same VID/PID/`unique_id` — the OS keys mounts by port.
@@ -167,6 +175,9 @@ Top-of-file constants in `app.py` (rebuild `app.mpy` after changing):
 | `BYTES_PER_PIXEL` | `3` = RGB SK6812, `4` = RGBW (drives the W channel). |
 | `MAX_BRIGHTNESS` | 0..1 soft cap, before the power clamp. Applied **after** gamma. |
 | `BRIGHT_LEVELS` | Multipliers of `MAX_BRIGHTNESS` the DOWN button cycles. |
+| `BRIGHT_START` | Index into `BRIGHT_LEVELS` the app boots at. |
+| `TILT_DEADZONE` | Squared in-plane gravity below which the badge counts as flat. |
+| `TILT_SMOOTH` | 0..1 low-pass on the gravity vector. Lower = smoother, laggier. |
 | `PALETTES` | `(name, (r, g, b))` colours the LEFT button cycles. Index 0 is the moon. |
 | `POWER_BUDGET_MA` / `MA_PER_CHANNEL` | Power-clamp budget / per-channel estimate. |
 | `VID` / `PID` | Must match `prepare_shroomgon.py` (used by port auto-detect). |
@@ -174,7 +185,7 @@ Top-of-file constants in `app.py` (rebuild `app.mpy` after changing):
 > This board routes DIN to **HS1 = pin 12** → `LED_PIN_INDEX = 0`. If a revision moves
 > DIN to another high-speed pin, update the index.
 
-**Tuning brightness:** measured peak across all effects and palettes is ~70 mA at level
+**Tuning brightness:** measured peak across all effects and palettes is ~41 mA at level
 5/5 (vs the 450 mA budget) — huge headroom. Raise `MAX_BRIGHTNESS` freely if the top
 level still looks dim; the clamp keeps enforcing the ceiling.
 

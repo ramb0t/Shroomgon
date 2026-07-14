@@ -7,6 +7,7 @@
 # can import the real file and exercise its pure helpers (gamma, power clamp,
 # effect frame generation) unchanged.
 
+import math
 import sys
 import types
 
@@ -45,7 +46,20 @@ class _Scheduler:
     apps = []
 
 
+class _Imu:
+    """Stands in for the badge's native imu module."""
+    acc = [0.0, 0.0, 9.8]        # flat on a table
+    fail = False
+
+    @classmethod
+    def acc_read(cls):
+        if cls.fail:
+            raise OSError("i2c")
+        return cls.acc
+
+
 _stub("neopixel", NeoPixel=object)
+sys.modules["imu"] = _Imu
 _stub("app", App=_App)          # badge base-class module (same name as our file)
 _stub("system")
 _stub("system.eventbus", eventbus=_EventBus())
@@ -106,7 +120,7 @@ for pal in range(len(A.PALETTES)):
     for step in range(600):        # ~ many seconds of animation
         t = step * 0.05
         for eff, raw in (
-            (0, A.eff_moonphase(t, bpp, pal)),
+            (0, A.eff_moonphase(step / 600.0, bpp, pal)),   # full turn of tilt
             (1, A.eff_breathe(t, bpp, pal)),
             (2, A.eff_twinkle(t, bpp, tw, pal)),
         ):
@@ -170,6 +184,19 @@ check(all(lvl_ma[i] <= lvl_ma[i + 1] for i in range(len(lvl_ma) - 1)),
 dim = A.process_frame(A.eff_breathe(0.0, bpp), 0.1, bpp)
 check(A.clamp_power(dim) == dim, "clamp no-op below budget")
 
+# --- tilt -> moon angle -------------------------------------------------------
+check(abs(A.tilt_to_phase(1.0, 0.0) - 0.0) < 1e-9, "tilt right = phase 0")
+check(abs(A.tilt_to_phase(0.0, 1.0) - 0.25) < 1e-9, "tilt 90 deg = phase 0.25")
+check(abs(A.tilt_to_phase(-1.0, 0.0) - 0.5) < 1e-9, "tilt 180 deg = phase 0.5")
+check(abs(A.tilt_to_phase(0.0, -1.0) - 0.75) < 1e-9, "tilt 270 deg = phase 0.75")
+check(all(0.0 <= A.tilt_to_phase(math.cos(a / 20.0), math.sin(a / 20.0)) < 1.0
+          for a in range(200)), "tilt phase stays in 0..1 all the way round")
+
+# the LED sweep must follow the same angle as the drawn moon, and wrap cleanly
+check(A.eff_moonphase(0.0, 3) == A.eff_moonphase(1.0, 3), "sweep wraps at a turn")
+check(A.eff_moonphase(0.0, 3) != A.eff_moonphase(0.5, 3),
+      "sweep actually moves with the angle")
+
 # --- multi-board coordination -------------------------------------------------
 # The OS launches one instance per hexpansion, always passing a config; the menu
 # launches with none. Only the menu launch may reconnect - if a config-passed
@@ -216,6 +243,23 @@ board1._on_button(types.SimpleNamespace(button=[A.BUTTON_TYPES["DOWN"]]))
 check(board1.bri == 0, "brightness wraps round the cycle")
 check(board1.effect == 1 and board1.pal == 1,
       "brightness/colour buttons don't disturb the effect")
+
+# --- tilt reader on a live instance -------------------------------------------
+board1.phase = 0.5
+_Imu.acc = [0.0, 0.0, 9.8]                 # flat: nothing to read, hold still
+check(board1._tilt_phase() == 0.5, "flat badge holds the last angle")
+
+_Imu.acc = [9.8, 0.0, 0.0]                 # on its side: real angle
+board1._ax, board1._ay = 9.8, 0.0          # pre-settled filter
+check(abs(board1._tilt_phase() - 0.0) < 0.01, "tilted badge reads its angle")
+
+_Imu.fail = True                           # IMU throws: keep the last angle
+board1.phase = 0.42
+check(board1._tilt_phase() == 0.42, "IMU failure holds the last angle")
+_Imu.fail = False
+
+check(A.BRIGHT_START == 2 and 0 <= A.BRIGHT_START < len(A.BRIGHT_LEVELS),
+      "boots at a valid brightness level")
 
 print()
 print("RESULT:", "ALL PASS" if FAILS == 0 else ("%d FAILURES" % FAILS))
