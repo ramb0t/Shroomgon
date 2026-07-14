@@ -1,5 +1,5 @@
 # Shroomgon - moon hexpansion app (7x SK6812, auto-runs from EEPROM).
-import math, random, asyncio
+import math, random, asyncio, time
 
 # board config - edit for your board / revision:
 LED_PIN_INDEX = 0      # DIN: HS1=config.pin[0] .. HS4=config.pin[3]
@@ -89,8 +89,10 @@ class ShroomgonApp(App):
         self.twinkle_state = [0.0] * NUM_LEDS
         self._pushed = False
         self._msg = ""
-        # If a Shroomgon is already running, this launch just reconnects to it.
-        self._reconnect = self._existing()
+        # Menu launch (no config) reconnects to a running board instead of
+        # duplicating it. An OS launch always has a config and always keeps its
+        # own instance - one per port, so several boards can run at once.
+        self._reconnect = self._existing() if config is None else None
         if self._reconnect is not None:
             return
         # Launched from the menu (config=None) but the board may still be
@@ -108,12 +110,14 @@ class ShroomgonApp(App):
                 print("shroom led init:", e)
                 self.np = None
 
-    def _existing(self):
+    def _peers(self):
         from system.scheduler import scheduler
-        for a in scheduler.apps:
-            if a is not self and type(a).__name__ == "ShroomgonApp":
-                return a
-        return None
+        return [a for a in scheduler.apps
+                if a is not self and type(a).__name__ == "ShroomgonApp"]
+
+    def _existing(self):
+        p = self._peers()
+        return p[0] if p else None
 
     def _find_config(self):
         from machine import I2C
@@ -164,10 +168,12 @@ class ShroomgonApp(App):
         while True:
             try:
                 if not self._pushed:
-                    eventbus.emit(RequestForegroundPushEvent(self))
                     self._pushed = True
-                self.t += 0.05
-                self.phase = (self.phase + 0.0025) % 1.0   # ~20s moon cycle
+                    # one moon on screen: skip if a peer board already claimed it
+                    if not any(getattr(p, "_pushed", False) for p in self._peers()):
+                        eventbus.emit(RequestForegroundPushEvent(self))
+                self.t = time.ticks_ms() / 1000.0    # shared clock: boards sync
+                self.phase = (self.t * 0.05) % 1.0   # ~20s moon cycle
                 self._render_leds()
             except Exception as e:
                 print("shroom bg:", e)
@@ -178,6 +184,8 @@ class ShroomgonApp(App):
             self.minimise()                    # exit screen; LEDs keep running
         elif BUTTON_TYPES["CONFIRM"] in event.button:
             self.effect = (self.effect + 1) % len(EFFECT_NAMES)
+            for p in self._peers():            # keep every board in step
+                p.effect = self.effect
         elif BUTTON_TYPES["UP"] in event.button:
             self._install()
 
@@ -220,6 +228,9 @@ class ShroomgonApp(App):
             ctx.text_align = ctx.CENTER
             ctx.font_size = 16
             label = EFFECT_NAMES[self.effect] + ("" if self.np else " (no LEDs)")
+            boards = 1 + len(self._peers())
+            if boards > 1:
+                label += " x%d" % boards
             ctx.rgb(0.72, 0.78, 1.0).move_to(0, -100).text(label)
             # button hints: 4 o'clock = next, 10 o'clock = exit, bottom = install
             ctx.font_size = 13

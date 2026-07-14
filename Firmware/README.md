@@ -48,15 +48,45 @@ running on a badge with MicroPython `.mpy` bytecode **v6.3**.
   scans I²C ports 1–6 for its own EEPROM (VID `0xCA75` / PID `0x534D`) and builds the
   config itself — so **the LEDs still work from a menu launch** while the board is
   plugged in. No board → graceful screen-only.
-- **Reconnect (no duplicates)**: if a Shroomgon is already running (e.g. the
-  auto-launched instance still animating in the background), a new launch detects it
-  via `scheduler.apps`, re-foregrounds that instance, and stops the new copy. This is
-  the on-badge way to **relaunch without unplugging** — just pick it from the menu.
+- **Reconnect (no duplicates)**: a *menu* launch (no `HexpansionConfig`) detects an
+  already-running Shroomgon via `scheduler.apps`, re-foregrounds that instance, and stops
+  the new copy. This is the on-badge way to **relaunch without unplugging** — just pick it
+  from the menu. OS launches (config passed) never reconnect, so multiple boards each keep
+  their own instance — see [Multiple boards](#multiple-boards).
 
 ## Which ports
 
 Works in **any hexpansion port (1–6)**. No ADC needed — one high-speed pin to LED DIN
 and the I²C EEPROM at `0x50`. DIN pin comes from `config.pin[LED_PIN_INDEX]`.
+
+## Multiple boards
+
+Up to **6 Shroomgons at once, any mix of ports**. The badge OS launches one app
+instance per hexpansion (`App(config=HexpansionConfig(port))`) and stops that instance
+when that port is unplugged — so each board owns exactly one strip and its own
+lifecycle. Unplugging one board blanks only its strip; the others keep animating.
+
+- **In sync**: the timeline comes from `time.ticks_ms()`, not a per-instance counter, so
+  all boards run the same phase with no shared state.
+- **One screen**: only the first instance to tick pushes itself to the foreground; the
+  rest run LEDs-only. (Best effort — near-simultaneous mounts can stack two moons; press
+  EXIT again.)
+- **CONFIRM broadcasts**: changing effect sets it on every peer instance (found via
+  `scheduler.apps`), so all boards switch together. The screen shows `x<N>` when more
+  than one board is running.
+- **Reconnect is menu-only**: a launch *with* a config is a real board and always keeps
+  its instance; only a menu launch (`config=None`) re-foregrounds a running instance and
+  stops itself. This is what keeps board #2 from being mistaken for a duplicate.
+
+Power is clamped **per strip** (450 mA), which matches the per-port 3.3 V rail. Measured
+peak is ~27 mA per strip, so 6 boards are nowhere near any total.
+
+Flash each board the same way, with `PORT` in `prepare_shroomgon.py` set to its slot.
+They can share the same VID/PID/`unique_id` — the OS keys mounts by port.
+
+> Unplug the board whose moon is *on screen* and the OS stops that instance: the other
+> boards keep animating, but the screen returns to the menu. Relaunch Shroomgon from the
+> menu to reconnect to a still-running board.
 
 ## Building `app.mpy`
 

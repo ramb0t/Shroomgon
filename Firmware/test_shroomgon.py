@@ -30,11 +30,26 @@ class _App:
         pass
 
 
+class _EventBus:
+    def __init__(self):
+        self.emitted = []
+
+    def on(self, *a, **k):
+        pass
+
+    def emit(self, e):
+        self.emitted.append(e)
+
+
+class _Scheduler:
+    apps = []
+
+
 _stub("neopixel", NeoPixel=object)
 _stub("app", App=_App)          # badge base-class module (same name as our file)
 _stub("system")
-_stub("system.eventbus", eventbus=object())
-_stub("system.scheduler")
+_stub("system.eventbus", eventbus=_EventBus())
+_stub("system.scheduler", scheduler=_Scheduler())
 _stub("system.scheduler.events", RequestForegroundPushEvent=object,
       RequestStopAppEvent=object)
 _stub("system.hexpansion")
@@ -121,6 +136,37 @@ check(all(c <= cap for px in proc for c in px),
 # --- clamp is a no-op when already under budget -------------------------------
 dim = A.process_frame(A.eff_breathe(0.0, bpp), 0.1, bpp)
 check(A.clamp_power(dim) == dim, "clamp no-op below budget")
+
+# --- multi-board coordination -------------------------------------------------
+# The OS launches one instance per hexpansion, always passing a config; the menu
+# launches with none. Only the menu launch may reconnect - if a config-passed
+# instance ever reconnects, a second board's LEDs go dark silently.
+
+
+class _Cfg:                        # stands in for HexpansionConfig
+    port = 1
+    pin = [0, 1, 2, 3]
+
+
+sched = sys.modules["system.scheduler"].scheduler
+sched.apps = []
+board1 = A.ShroomgonApp(config=_Cfg())
+check(board1._reconnect is None, "board with config never reconnects")
+
+sched.apps = [board1]
+board2 = A.ShroomgonApp(config=_Cfg())
+check(board2._reconnect is None, "2nd board with config keeps its own instance")
+check(board2._peers() == [board1], "peers finds the other board")
+
+menu = A.ShroomgonApp()            # no config = launched from the badge menu
+check(menu._reconnect is board1, "menu launch reconnects to a running board")
+
+sched.apps = [board1, board2]
+board1.effect = 0
+board2.effect = 0
+btn = types.SimpleNamespace(button=[A.BUTTON_TYPES["CONFIRM"]])
+board1._on_button(btn)
+check(board1.effect == 1 and board2.effect == 1, "CONFIRM broadcasts to all boards")
 
 print()
 print("RESULT:", "ALL PASS" if FAILS == 0 else ("%d FAILURES" % FAILS))
