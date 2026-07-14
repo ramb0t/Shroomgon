@@ -34,11 +34,12 @@ running on a badge with MicroPython `.mpy` bytecode **v6.3**.
 | `Ripple` | each LED breathes on its own period, drifting out of phase | clock |
 | `Twinkle` | random sparkle with decay | cycles on the clock |
 
-- **Spin-driven moon**: `imu.gyro_read()[2]` is rotation about the screen normal, in deg/s.
+- **Spin-driven moon**: `imu.gyro_read()[GYRO_AXIS]` gives rotation rate in deg/s.
   Integrating it over each frame's `dt` turns the moon by the same fraction you turn the
-  badge — 360° of badge = one full moon cycle. This is the same motion the accelerometer
-  used to infer from gravity's in-plane direction, but the gyro also reads it when the
-  badge lies flat, where gravity is parallel to Z and tells you nothing.
+  badge — 360° of badge = one full moon cycle. Default axis is **X** (tilting the badge
+  over); set `GYRO_AXIS` to 1 or 2 for Y or Z (Z = spinning it flat, about the screen
+  normal). Reading the gyro rather than gravity means it works at any orientation, where
+  the accelerometer went blind whenever gravity lined up with the axis of rotation.
   - `GYRO_DEADBAND` (3 °/s) stops a resting badge creeping on sensor noise. Because the
     angle is *integrated*, it has no absolute reference: the moon stays wherever you left
     it, and any residual drift accumulates rather than self-correcting.
@@ -192,6 +193,7 @@ Top-of-file constants in `app.py` (rebuild `app.mpy` after changing):
 | `MAX_BRIGHTNESS` | 0..1 soft cap, before the power clamp. Applied **after** gamma. |
 | `BRIGHT_LEVELS` | Multipliers of `MAX_BRIGHTNESS` the DOWN button cycles. |
 | `BRIGHT_START` | Index into `BRIGHT_LEVELS` the app boots at. |
+| `GYRO_AXIS` | Which gyro axis turns the moon. `0`=X (tilt), `1`=Y, `2`=Z (flat spin). |
 | `GYRO_DEADBAND` | °/s below which gyro output counts as noise and is ignored. |
 | `GYRO_SCALE` | Moon turns per badge turn. **Negate to flip the spin direction.** |
 | `SPIN_START` | Boot angle in turns. `0.25` = half-lit. |

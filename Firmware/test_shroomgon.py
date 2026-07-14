@@ -192,7 +192,8 @@ check(all(lvl_ma[i] <= lvl_ma[i + 1] for i in range(len(lvl_ma) - 1)),
 dim = A.process_frame(A.eff_breathe(0.0, bpp), 0.1, bpp)
 check(A.clamp_power(dim) == dim, "clamp no-op below budget")
 
-# --- gyro Z spin -> moon angle ------------------------------------------------
+# --- gyro spin -> moon angle --------------------------------------------------
+check(A.GYRO_AXIS in (0, 1, 2), "gyro axis is one of x/y/z")
 # A full 360 deg/s turn for 1 s must move the moon exactly one full cycle.
 check(abs(A.gyro_to_phase_delta(360.0, 1.0) - 1.0) < 1e-9,
       "360 deg of badge = one full moon cycle")
@@ -280,14 +281,26 @@ check(board1.effect == 1 and board1.pal == 1,
 # --- spin reader on a live instance -------------------------------------------
 check(board1.phase == A.SPIN_START, "boots half-lit, not dark")
 
+def _spin(rate):
+    """Rotation on the configured axis only, so the axis choice is tested."""
+    g = [0.0, 0.0, 0.0]
+    g[A.GYRO_AXIS] = rate
+    return g
+
+
 board1.phase, board1.t, board1._last_t = 0.5, 10.0, 9.95
-_Imu.gyro = [0.0, 0.0, 0.0]                # still: nothing to integrate
+_Imu.gyro = _spin(0.0)                     # still: nothing to integrate
 check(board1._spin_phase() == 0.5, "still badge holds the last angle")
 
 board1.phase, board1.t, board1._last_t = 0.5, 10.0, 9.5   # dt = 0.5 s
-_Imu.gyro = [0.0, 0.0, 180.0]              # half a turn per second
+_Imu.gyro = _spin(180.0)                   # half a turn per second
 check(abs(board1._spin_phase() - 0.75) < 1e-6,
-      "spinning the badge turns the moon by the same fraction")
+      "turning the badge on GYRO_AXIS moves the moon by the same fraction")
+
+# the other two axes must be ignored - only GYRO_AXIS drives the moon
+board1.phase, board1.t, board1._last_t = 0.5, 10.0, 9.5
+_Imu.gyro = [180.0 if i != A.GYRO_AXIS else 0.0 for i in range(3)]
+check(board1._spin_phase() == 0.5, "rotation on the other axes is ignored")
 
 # the moon must wrap, not run off the end of its cycle
 board1.phase, board1.t, board1._last_t = 0.9, 11.0, 10.5

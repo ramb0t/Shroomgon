@@ -1,7 +1,7 @@
 # Shroomgon - moon hexpansion app (7x SK6812, auto-runs from EEPROM).
 import math, random, asyncio, time
 
-VERSION = "1.4"        # shown on screen - check it after a reflash/reinstall
+VERSION = "1.5"        # shown on screen - check it after a reflash/reinstall
 
 # board config - edit for your board / revision:
 LED_PIN_INDEX = 0      # DIN: HS1=config.pin[0] .. HS4=config.pin[3]
@@ -11,8 +11,8 @@ MAX_BRIGHTNESS = 0.33  # 0..1 soft cap, applied after gamma, before the clamp
 # DOWN cycles these x MAX_BRIGHTNESS -> 0.01 .. 0.33. Boots at BRIGHT_START.
 BRIGHT_LEVELS = (0.03, 0.27, 0.52, 0.76, 1.0)
 BRIGHT_START = 2
-# Spin: gyro Z is rotation about the screen normal - the same motion gravity
-# used to imply, but it also reads when the badge lies flat.
+# Spin: the moon turns with rotation about one gyro axis, integrated per frame.
+GYRO_AXIS = 0          # 0=X (tilt), 1=Y, 2=Z (spin about the screen normal)
 GYRO_DEADBAND = 3.0    # deg/s - below this it is sensor noise, hold still
 GYRO_SCALE = 1.0       # moon turns per badge turn. Negate to flip direction.
 SPIN_START = 0.25      # turns: start half-lit rather than dark
@@ -65,12 +65,12 @@ def clamp_power(frame, budget=POWER_BUDGET_MA):
     return [tuple(int(c * k) for c in px) for px in frame]
 
 
-def gyro_to_phase_delta(gz, dt):
-    # deg/s about the screen normal -> turns of moon. Deadbanded so a resting
-    # badge does not creep on sensor noise.
-    if -GYRO_DEADBAND < gz < GYRO_DEADBAND:
+def gyro_to_phase_delta(g, dt):
+    # deg/s about GYRO_AXIS -> turns of moon. Deadbanded so a resting badge
+    # does not creep on sensor noise.
+    if -GYRO_DEADBAND < g < GYRO_DEADBAND:
         return 0.0
-    return gz * dt / 360.0 * GYRO_SCALE
+    return g * dt / 360.0 * GYRO_SCALE
 
 
 def eff_moonphase(phase, bpp, pal=0):
@@ -108,7 +108,7 @@ def eff_twinkle(t, bpp, state, pal=0):
 
 import neopixel
 try:
-    import imu                    # native module: gyro_read() -> [x, y, z] deg/s
+    import imu                    # native module: gyro_read() -> (x, y, z) deg/s
 except ImportError:
     imu = None                    # no IMU: the moon falls back to a slow sweep
 from app import App
@@ -185,14 +185,14 @@ class ShroomgonApp(App):
         if imu is None:
             return (self.t * AUTO_RATE) % 1.0   # no IMU: slow sweep as before
         try:
-            gz = imu.gyro_read()[2]
+            g = imu.gyro_read()[GYRO_AXIS]
         except Exception:
             return self.phase
         dt = self.t - self._last_t
         self._last_t = self.t
         if dt <= 0 or dt > SPIN_MAX_DT:     # first tick or a stall: no jump
             return self.phase
-        return (self.phase + gyro_to_phase_delta(gz, dt)) % 1.0
+        return (self.phase + gyro_to_phase_delta(g, dt)) % 1.0
 
     def _all_off(self):
         if self.np is None: return
