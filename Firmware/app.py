@@ -1,7 +1,7 @@
 # Shroomgon - moon hexpansion app (7x SK6812, auto-runs from EEPROM).
 import math, random, asyncio, time
 
-VERSION = "1.3"        # shown on screen - check it after a reflash/reinstall
+VERSION = "1.4"        # shown on screen - check it after a reflash/reinstall
 
 # board config - edit for your board / revision:
 LED_PIN_INDEX = 0      # DIN: HS1=config.pin[0] .. HS4=config.pin[3]
@@ -11,15 +11,18 @@ MAX_BRIGHTNESS = 0.33  # 0..1 soft cap, applied after gamma, before the clamp
 # DOWN cycles these x MAX_BRIGHTNESS -> 0.01 .. 0.33. Boots at BRIGHT_START.
 BRIGHT_LEVELS = (0.03, 0.27, 0.52, 0.76, 1.0)
 BRIGHT_START = 2
-TILT_DEADZONE = 2.25   # (m/s^2)^2 - below this the badge is flat, hold still
-TILT_SMOOTH = 0.25     # 0..1 low-pass on the gravity vector
-TILT_OFFSET = 0.25     # turns: puts the lit face, not the dark one, up at rest
+# Spin: gyro Z is rotation about the screen normal - the same motion gravity
+# used to imply, but it also reads when the badge lies flat.
+GYRO_DEADBAND = 3.0    # deg/s - below this it is sensor noise, hold still
+GYRO_SCALE = 1.0       # moon turns per badge turn. Negate to flip direction.
+SPIN_START = 0.25      # turns: start half-lit rather than dark
+SPIN_MAX_DT = 0.5      # s - ignore gaps longer than this, they would jump
 AUTO_RATE = 0.05       # turns/sec for the auto moon: one cycle per 20s
 MA_PER_CHANNEL = 20    # power clamp: mA per fully-lit channel
 POWER_BUDGET_MA = 450  # keep worst case under this (~600 mA rail)
 GAMMA = bytes(int(((i / 255.0) ** 2.6) * 255 + 0.5) for i in range(256))
 EFFECT_NAMES = ("Shroomgon", "Auto Moon", "Moonlight", "Ripple", "Twinkle")
-TILT_EFFECT = 0        # only this one follows the badge; the rest auto-cycle
+SPIN_EFFECT = 0        # only this one follows the badge; the rest auto-cycle
 PALETTES = (("Moon", (150, 180, 255)), ("Amber", (255, 150, 40)),
             ("Spore", (120, 255, 90)), ("Rose", (255, 80, 140)))
 
@@ -62,9 +65,12 @@ def clamp_power(frame, budget=POWER_BUDGET_MA):
     return [tuple(int(c * k) for c in px) for px in frame]
 
 
-def tilt_to_phase(x, y):
-    # direction of gravity in the badge's own plane, as 0..1 around the face
-    return (math.atan2(y, x) / (2 * math.pi) + TILT_OFFSET) % 1.0
+def gyro_to_phase_delta(gz, dt):
+    # deg/s about the screen normal -> turns of moon. Deadbanded so a resting
+    # badge does not creep on sensor noise.
+    if -GYRO_DEADBAND < gz < GYRO_DEADBAND:
+        return 0.0
+    return gz * dt / 360.0 * GYRO_SCALE
 
 
 def eff_moonphase(phase, bpp, pal=0):
@@ -102,7 +108,7 @@ def eff_twinkle(t, bpp, state, pal=0):
 
 import neopixel
 try:
-    import imu                    # native module: acc_read() -> [x, y, z] m/s^2
+    import imu                    # native module: gyro_read() -> [x, y, z] deg/s
 except ImportError:
     imu = None                    # no IMU: the moon falls back to a slow sweep
 from app import App
@@ -123,9 +129,8 @@ class ShroomgonApp(App):
         self.pal = 0
         self.bri = BRIGHT_START
         self.t = 0.0
-        self.phase = 0.0
-        self._ax = 0.0
-        self._ay = 0.0
+        self.phase = SPIN_START
+        self._last_t = 0.0
         self.twinkle_state = [0.0] * NUM_LEDS
         self._pushed = False
         self._msg = ""
@@ -176,20 +181,18 @@ class ShroomgonApp(App):
                 pass
         return None
 
-    def _tilt_phase(self):
+    def _spin_phase(self):
         if imu is None:
-            return (self.t * 0.05) % 1.0    # no IMU: slow sweep as before
+            return (self.t * AUTO_RATE) % 1.0   # no IMU: slow sweep as before
         try:
-            a = imu.acc_read()
-            x, y = a[0], a[1]
+            gz = imu.gyro_read()[2]
         except Exception:
             return self.phase
-        if x * x + y * y < TILT_DEADZONE:   # lying flat: no angle to read
+        dt = self.t - self._last_t
+        self._last_t = self.t
+        if dt <= 0 or dt > SPIN_MAX_DT:     # first tick or a stall: no jump
             return self.phase
-        # low-pass the vector, not the angle - the angle wraps at 0/1
-        self._ax += (x - self._ax) * TILT_SMOOTH
-        self._ay += (y - self._ay) * TILT_SMOOTH
-        return tilt_to_phase(self._ax, self._ay)
+        return (self.phase + gyro_to_phase_delta(gz, dt)) % 1.0
 
     def _all_off(self):
         if self.np is None: return
@@ -201,7 +204,7 @@ class ShroomgonApp(App):
 
     def _render_leds(self):
         if self.np is None: return
-        if self.effect <= 1:            # tilt-driven and auto moon: same sweep
+        if self.effect <= 1:            # spin-driven and auto moon: same sweep
             raw = eff_moonphase(self.phase, BYTES_PER_PIXEL, self.pal)
         elif self.effect == 2:
             raw = eff_breathe(self.t, BYTES_PER_PIXEL, self.pal)
@@ -232,9 +235,9 @@ class ShroomgonApp(App):
                     if not any(getattr(p, "_pushed", False) for p in self._peers()):
                         eventbus.emit(RequestForegroundPushEvent(self))
                 self.t = time.ticks_ms() / 1000.0    # shared clock: boards sync
-                # only the tilt effect follows the badge; the rest cycle on
+                # only the spin effect follows the badge; the rest cycle on
                 # the clock, which keeps every board's moon in step
-                self.phase = (self._tilt_phase() if self.effect == TILT_EFFECT
+                self.phase = (self._spin_phase() if self.effect == SPIN_EFFECT
                               else (self.t * AUTO_RATE) % 1.0)
                 self._render_leds()
             except Exception as e:

@@ -28,18 +28,23 @@ running on a badge with MicroPython `.mpy` bytecode **v6.3**.
 
 | Effect | LEDs | Moon |
 |--------|------|------|
-| `Shroomgon` | sweep follows the badge's tilt | follows tilt |
+| `Shroomgon` | sweep follows the badge's spin | follows spin |
 | `Auto Moon` | same sweep, on a 20 s clock | cycles on the clock |
 | `Moonlight` | all LEDs breathe together | cycles on the clock |
 | `Ripple` | each LED breathes on its own period, drifting out of phase | clock |
 | `Twinkle` | random sparkle with decay | cycles on the clock |
 
-- **Tilt-driven moon**: the badge's IMU (`imu.acc_read()`) gives the direction of gravity
-  in the badge's own plane; `atan2(y, x)` plus `TILT_OFFSET` becomes the moon's angle, so
-  the moon — and the `Shroomgon` LED sweep — spin as you turn the badge. Lying flat there's
-  no angle to read, so it holds still (`TILT_DEADZONE`); the gravity *vector* is low-passed
-  rather than the angle, which would jump at the 0/1 wrap. No IMU, or a read that throws,
-  falls back to a slow timed sweep — never a crash.
+- **Spin-driven moon**: `imu.gyro_read()[2]` is rotation about the screen normal, in deg/s.
+  Integrating it over each frame's `dt` turns the moon by the same fraction you turn the
+  badge — 360° of badge = one full moon cycle. This is the same motion the accelerometer
+  used to infer from gravity's in-plane direction, but the gyro also reads it when the
+  badge lies flat, where gravity is parallel to Z and tells you nothing.
+  - `GYRO_DEADBAND` (3 °/s) stops a resting badge creeping on sensor noise. Because the
+    angle is *integrated*, it has no absolute reference: the moon stays wherever you left
+    it, and any residual drift accumulates rather than self-correcting.
+  - `SPIN_MAX_DT` ignores frame gaps over 0.5 s, so a stalled loop can't teleport the moon.
+  - `SPIN_START` is the boot angle (0.25 = half-lit, not dark).
+  - No IMU, or a read that throws, falls back to a slow timed sweep — never a crash.
 - **Version on screen** (`VERSION`, small and dim under the moon) and in the Install
   message, so you can tell at a glance which build a board or an installed copy is running.
 - **LEDs run in `background_task`** — the light show keeps going even after you exit
@@ -187,10 +192,11 @@ Top-of-file constants in `app.py` (rebuild `app.mpy` after changing):
 | `MAX_BRIGHTNESS` | 0..1 soft cap, before the power clamp. Applied **after** gamma. |
 | `BRIGHT_LEVELS` | Multipliers of `MAX_BRIGHTNESS` the DOWN button cycles. |
 | `BRIGHT_START` | Index into `BRIGHT_LEVELS` the app boots at. |
-| `TILT_DEADZONE` | Squared in-plane gravity below which the badge counts as flat. |
-| `TILT_SMOOTH` | 0..1 low-pass on the gravity vector. Lower = smoother, laggier. |
-| `TILT_OFFSET` | Turns to rotate the tilt mapping. `0.25` puts the lit face up at rest. |
-| `AUTO_RATE` | Turns/sec for the non-tilt effects' moon. `0.05` = 20 s per cycle. |
+| `GYRO_DEADBAND` | °/s below which gyro output counts as noise and is ignored. |
+| `GYRO_SCALE` | Moon turns per badge turn. **Negate to flip the spin direction.** |
+| `SPIN_START` | Boot angle in turns. `0.25` = half-lit. |
+| `SPIN_MAX_DT` | Seconds; frame gaps longer than this are ignored, not integrated. |
+| `AUTO_RATE` | Turns/sec for the non-spin effects' moon. `0.05` = 20 s per cycle. |
 | `VERSION` | Shown under the moon and in the Install message. Bump it when you reflash. |
 | `PALETTES` | `(name, (r, g, b))` colours the LEFT button cycles. Index 0 is the moon. |
 | `POWER_BUDGET_MA` / `MA_PER_CHANNEL` | Power-clamp budget / per-channel estimate. |

@@ -49,6 +49,7 @@ class _Scheduler:
 class _Imu:
     """Stands in for the badge's native imu module."""
     acc = [0.0, 0.0, 9.8]        # flat on a table
+    gyro = [0.0, 0.0, 0.0]       # deg/s, still
     fail = False
 
     @classmethod
@@ -56,6 +57,12 @@ class _Imu:
         if cls.fail:
             raise OSError("i2c")
         return cls.acc
+
+    @classmethod
+    def gyro_read(cls):
+        if cls.fail:
+            raise OSError("i2c")
+        return cls.gyro
 
 
 _stub("neopixel", NeoPixel=object)
@@ -120,7 +127,7 @@ for pal in range(len(A.PALETTES)):
     for step in range(600):        # ~ many seconds of animation
         t = step * 0.05
         for eff, raw in (
-            (0, A.eff_moonphase(step / 600.0, bpp, pal)),   # full turn of tilt
+            (0, A.eff_moonphase(step / 600.0, bpp, pal)),   # full turn of spin
             (1, A.eff_breathe(t, bpp, pal)),
             (2, A.eff_ripple(t, bpp, pal)),
             (3, A.eff_twinkle(t, bpp, tw, pal)),
@@ -185,18 +192,23 @@ check(all(lvl_ma[i] <= lvl_ma[i + 1] for i in range(len(lvl_ma) - 1)),
 dim = A.process_frame(A.eff_breathe(0.0, bpp), 0.1, bpp)
 check(A.clamp_power(dim) == dim, "clamp no-op below budget")
 
-# --- tilt -> moon angle -------------------------------------------------------
-# TILT_OFFSET rotates the whole mapping; check it lands a quarter turn on.
-for gx, gy, want in ((1.0, 0.0, 0.25), (0.0, 1.0, 0.5),
-                     (-1.0, 0.0, 0.75), (0.0, -1.0, 0.0)):
-    got = A.tilt_to_phase(gx, gy)
-    check(abs(got - want) < 1e-9,
-          "tilt (%.0f,%.0f) -> phase %.2f (got %.2f)" % (gx, gy, want, got))
-check(all(0.0 <= A.tilt_to_phase(math.cos(a / 20.0), math.sin(a / 20.0)) < 1.0
-          for a in range(200)), "tilt phase stays in 0..1 all the way round")
-# a quarter turn of the badge must move the moon a quarter of its cycle
-check(abs(((A.tilt_to_phase(0.0, 1.0) - A.tilt_to_phase(1.0, 0.0)) % 1.0)
-          - 0.25) < 1e-9, "90 deg of badge = quarter cycle of moon")
+# --- gyro Z spin -> moon angle ------------------------------------------------
+# A full 360 deg/s turn for 1 s must move the moon exactly one full cycle.
+check(abs(A.gyro_to_phase_delta(360.0, 1.0) - 1.0) < 1e-9,
+      "360 deg of badge = one full moon cycle")
+check(abs(A.gyro_to_phase_delta(90.0, 1.0) - 0.25) < 1e-9,
+      "90 deg of badge = quarter cycle of moon")
+check(A.gyro_to_phase_delta(-90.0, 1.0) == -A.gyro_to_phase_delta(90.0, 1.0),
+      "spinning back the other way unwinds the moon")
+check(A.gyro_to_phase_delta(A.GYRO_DEADBAND - 0.01, 1.0) == 0.0
+      and A.gyro_to_phase_delta(-(A.GYRO_DEADBAND - 0.01), 1.0) == 0.0,
+      "gyro noise inside the deadband does not move the moon")
+check(A.gyro_to_phase_delta(A.GYRO_DEADBAND + 0.01, 1.0) > 0.0,
+      "real rotation just past the deadband does move it")
+# rate is what matters, not how the frames are chopped up
+one_step = A.gyro_to_phase_delta(180.0, 1.0)
+many = sum(A.gyro_to_phase_delta(180.0, 0.05) for _ in range(20))
+check(abs(one_step - many) < 1e-9, "integration is frame-rate independent")
 
 # the LED sweep must follow the same angle as the drawn moon, and wrap cleanly
 check(A.eff_moonphase(0.0, 3) == A.eff_moonphase(1.0, 3), "sweep wraps at a turn")
@@ -213,7 +225,7 @@ check(len(set(rates)) == A.NUM_LEDS, "every ripple LED has its own period")
 
 # --- effects table stays consistent -------------------------------------------
 check(len(A.EFFECT_NAMES) == 5, "five effects")
-check(A.EFFECT_NAMES[A.TILT_EFFECT] == "Shroomgon",
+check(A.EFFECT_NAMES[A.SPIN_EFFECT] == "Shroomgon",
       "the tilt-driven effect is the Shroomgon one")
 check(A.EFFECT_NAMES[1] == "Auto Moon", "auto moon sits next to it")
 check(isinstance(A.VERSION, str) and A.VERSION, "version string present")
@@ -265,19 +277,29 @@ check(board1.bri == 0, "brightness wraps round the cycle")
 check(board1.effect == 1 and board1.pal == 1,
       "brightness/colour buttons don't disturb the effect")
 
-# --- tilt reader on a live instance -------------------------------------------
-board1.phase = 0.5
-_Imu.acc = [0.0, 0.0, 9.8]                 # flat: nothing to read, hold still
-check(board1._tilt_phase() == 0.5, "flat badge holds the last angle")
+# --- spin reader on a live instance -------------------------------------------
+check(board1.phase == A.SPIN_START, "boots half-lit, not dark")
 
-_Imu.acc = [9.8, 0.0, 0.0]                 # on its side: real angle
-board1._ax, board1._ay = 9.8, 0.0          # pre-settled filter
-check(abs(board1._tilt_phase() - A.TILT_OFFSET) < 0.01,
-      "tilted badge reads its angle, offset applied")
+board1.phase, board1.t, board1._last_t = 0.5, 10.0, 9.95
+_Imu.gyro = [0.0, 0.0, 0.0]                # still: nothing to integrate
+check(board1._spin_phase() == 0.5, "still badge holds the last angle")
+
+board1.phase, board1.t, board1._last_t = 0.5, 10.0, 9.5   # dt = 0.5 s
+_Imu.gyro = [0.0, 0.0, 180.0]              # half a turn per second
+check(abs(board1._spin_phase() - 0.75) < 1e-6,
+      "spinning the badge turns the moon by the same fraction")
+
+# the moon must wrap, not run off the end of its cycle
+board1.phase, board1.t, board1._last_t = 0.9, 11.0, 10.5
+check(0.0 <= board1._spin_phase() < 1.0, "spin phase wraps into 0..1")
+
+# a stalled loop must not teleport the moon
+board1.phase, board1.t, board1._last_t = 0.3, 40.0, 10.0   # 30 s gap
+check(board1._spin_phase() == 0.3, "a long gap does not jump the moon")
 
 _Imu.fail = True                           # IMU throws: keep the last angle
 board1.phase = 0.42
-check(board1._tilt_phase() == 0.42, "IMU failure holds the last angle")
+check(board1._spin_phase() == 0.42, "IMU failure holds the last angle")
 _Imu.fail = False
 
 check(A.BRIGHT_START == 2 and 0 <= A.BRIGHT_START < len(A.BRIGHT_LEVELS),
