@@ -6,7 +6,7 @@
 #   mpremote run prepare_shroomgon.py + fs cp app.py :/eeprom/app.py
 #
 # >>> EDIT PORT to the slot the Shroomgon is physically plugged into (1-6). <<<
-PORT = 1
+PORT = 2
 
 from machine import I2C
 from system.hexpansion.header import HexpansionHeader, write_header
