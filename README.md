@@ -10,6 +10,8 @@ running on a badge with MicroPython `.mpy` bytecode **v6.3**.
 
 ## Files
 
+Everything lives in `Firmware/`; the commands below assume you are in it.
+
 | File | Purpose |
 |------|---------|
 | `app.py` | The app source (source of truth). |
@@ -245,4 +247,4 @@ and RGBW) is clamped, and the brightness cap holds.
 
 ## License
 
-MIT — see [LICENSE](../LICENSE).
+MIT — see [LICENSE](LICENSE).
