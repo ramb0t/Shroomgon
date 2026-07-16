@@ -1,0 +1,4 @@
+# Local Claude Code guidance and per-user permissions - not published.
+# settings.local.json records absolute paths from this machine.
+CLAUDE.md
+.claude/
