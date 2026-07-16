@@ -242,3 +242,7 @@ python3 test_shroomgon.py
 Stubs the badge-only modules, imports the real `app.py`, and checks gamma is
 monotonic/bounded, every effect frame stays under the 450 mA budget, full white (RGB
 and RGBW) is clamped, and the brightness cap holds.
+
+## License
+
+MIT — see [LICENSE](../LICENSE).
